@@ -276,16 +276,28 @@ async function main() {
 
   let prevDetailLevel = -1; // track zoom detail level to avoid unnecessary DOM rebuilds
 
+  function getNodeRadius(zoom) {
+    if (zoom >= 14) return 14;
+    if (zoom >= 12) return 10;
+    return 6;
+  }
+
   function updatePositions() {
     /* Update pixel positions of existing SVG elements */
-    g.selectAll("circle.node")
-      .attr("cx", (d) => map.latLngToLayerPoint([d.lat, d.lon]).x)
-      .attr("cy", (d) => map.latLngToLayerPoint([d.lat, d.lon]).y);
+    const proj = (d) => map.latLngToLayerPoint([d.lat, d.lon]);
+    const nodeRadius = getNodeRadius(map.getZoom());
 
-    const nodeRadius = map.getZoom() >= 12 ? 5 : 3;
+    g.selectAll("circle.node")
+      .attr("cx", (d) => proj(d).x)
+      .attr("cy", (d) => proj(d).y);
+
+    g.selectAll("text.node-time")
+      .attr("x", (d) => proj(d).x)
+      .attr("y", (d) => proj(d).y);
+
     g.selectAll("text.node-label")
-      .attr("x", (d) => map.latLngToLayerPoint([d.lat, d.lon]).x + nodeRadius + 2)
-      .attr("y", (d) => map.latLngToLayerPoint([d.lat, d.lon]).y + 3);
+      .attr("x", (d) => proj(d).x + nodeRadius + 3)
+      .attr("y", (d) => proj(d).y);
 
     g.selectAll("line.edge")
       .attr("x1", (d) => map.latLngToLayerPoint([d.srcLat, d.srcLon]).x)
@@ -313,7 +325,16 @@ async function main() {
     const zoom = map.getZoom();
     const showDetails = zoom >= 12;
     const showEdgeLabels = zoom >= 14;
-    const nodeRadius = showDetails ? 5 : 3;
+    const nodeRadius = getNodeRadius(zoom);
+    const showTimeInNode = zoom >= 12;
+
+    /* Click handler shared by node circle, time text, label bg, and label text */
+    function onStationClick(event, d) {
+      console.log("[transchrone] station clicked:", d.station_name, "station_g_cd:", d.station_g_cd);
+      event.stopPropagation();
+      event.preventDefault();
+      recalculate(d.station_g_cd, d.station_name);
+    }
 
     /* Edges */
     if (showDetails) {
@@ -322,8 +343,8 @@ async function main() {
         .join("line")
         .attr("class", "edge")
         .attr("stroke", (d) => d.color)
-        .attr("stroke-width", 1.5)
-        .attr("stroke-opacity", 0.6);
+        .attr("stroke-width", 3)
+        .attr("stroke-opacity", 0.85);
 
       if (showEdgeLabels) {
         g.selectAll("text.edge-label")
@@ -337,7 +358,7 @@ async function main() {
       }
     }
 
-    /* Nodes */
+    /* Nodes - colored circle */
     g.selectAll("circle.node")
       .data(renderNodes, (d) => d.station_g_cd)
       .join("circle")
@@ -349,39 +370,52 @@ async function main() {
           : "#888"
       )
       .attr("stroke", "#fff")
-      .attr("stroke-width", 0.5)
+      .attr("stroke-width", 1)
       .style("cursor", "pointer")
       .style("pointer-events", "auto")
-      .on("click", (event, d) => {
-        console.log("[transchrone] node clicked:", d.station_name, "station_g_cd:", d.station_g_cd);
-        event.stopPropagation();
-        event.preventDefault();
-        recalculate(d.station_g_cd, d.station_name);
-      });
+      .on("click", onStationClick);
 
-    /* Node labels */
+    /* Travel time text centered inside the node circle */
+    if (showTimeInNode) {
+      g.selectAll("text.node-time")
+        .data(renderNodes, (d) => d.station_g_cd)
+        .join("text")
+        .attr("class", "node-time")
+        .attr("text-anchor", "middle")
+        .attr("dominant-baseline", "central")
+        .attr("font-size", `${Math.max(nodeRadius - 2, 7)}px`)
+        .attr("font-weight", "bold")
+        .attr("fill", "#000")
+        .attr("stroke", "#fff")
+        .attr("stroke-width", 2.5)
+        .attr("paint-order", "stroke")
+        .style("cursor", "pointer")
+        .style("pointer-events", "auto")
+        .on("click", onStationClick)
+        .text((d) =>
+          d.travelTime !== undefined && isFinite(d.travelTime)
+            ? Math.round(d.travelTime)
+            : ""
+        );
+    }
+
+    /* Station name labels with white outline */
     if (showDetails) {
       g.selectAll("text.node-label")
         .data(renderNodes, (d) => d.station_g_cd)
         .join("text")
         .attr("class", "node-label")
-        .attr("font-size", "10px")
-        .attr("fill", "#222")
+        .attr("font-size", "12px")
+        .attr("font-weight", "bold")
+        .attr("fill", "#000")
+        .attr("stroke", "#fff")
+        .attr("stroke-width", 3)
+        .attr("paint-order", "stroke")
+        .attr("dominant-baseline", "central")
         .style("cursor", "pointer")
         .style("pointer-events", "auto")
-        .on("click", (event, d) => {
-          console.log("[transchrone] label clicked:", d.station_name, "station_g_cd:", d.station_g_cd);
-          event.stopPropagation();
-          event.preventDefault();
-          recalculate(d.station_g_cd, d.station_name);
-        })
-        .text((d) => {
-          const t =
-            d.travelTime !== undefined && isFinite(d.travelTime)
-              ? `${Math.round(d.travelTime)}分`
-              : "";
-          return `${d.station_name} ${t}`;
-        });
+        .on("click", onStationClick)
+        .text((d) => d.station_name);
     }
 
     /* Set positions after DOM is built */
