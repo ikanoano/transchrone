@@ -113,14 +113,32 @@ async function main() {
     stationGroupMembers.get(station_g_cd).push(station_cd);
   }
 
+  /* Compute average coordinates per station_g_cd */
+  const groupCoords = new Map(); // station_g_cd -> { lat, lon }
+  const groupAccum = new Map(); // station_g_cd -> { latSum, lonSum, count, station_name, pref_cd }
+  for (const [, st] of stations) {
+    const acc = groupAccum.get(st.station_g_cd);
+    if (acc) {
+      acc.latSum += st.lat;
+      acc.lonSum += st.lon;
+      acc.count++;
+    } else {
+      groupAccum.set(st.station_g_cd, {
+        latSum: st.lat, lonSum: st.lon, count: 1,
+        station_name: st.station_name, pref_cd: st.pref_cd,
+      });
+    }
+  }
+  for (const [g_cd, acc] of groupAccum) {
+    groupCoords.set(g_cd, { lat: acc.latSum / acc.count, lon: acc.lonSum / acc.count });
+  }
+
   /* Build unique station list for search (one per station_g_cd) */
   const stationIndex = []; // { station_g_cd, station_name, pref_name, lat, lon }
-  const seenSearchGroups = new Set();
-  for (const [, st] of stations) {
-    if (seenSearchGroups.has(st.station_g_cd)) continue;
-    seenSearchGroups.add(st.station_g_cd);
-    const pref_name = prefNameMap.get(st.pref_cd) || "";
-    stationIndex.push({ station_g_cd: st.station_g_cd, station_name: st.station_name, pref_name, lat: st.lat, lon: st.lon });
+  for (const [g_cd, acc] of groupAccum) {
+    const pref_name = prefNameMap.get(acc.pref_cd) || "";
+    const coords = groupCoords.get(g_cd);
+    stationIndex.push({ station_g_cd: g_cd, station_name: acc.station_name, pref_name, lat: coords.lat, lon: coords.lon });
   }
 
   /* Build Cytoscape graph */
@@ -321,23 +339,25 @@ async function main() {
       }
     });
 
-    /* Build plain node array (one per station_g_cd) */
+    /* Build plain node array (one per station_g_cd, using average coordinates) */
     const seenGroups = new Set();
     renderNodes = [];
     cy.nodes().forEach((node) => {
       const d = node.data();
       if (seenGroups.has(d.station_g_cd)) return;
       seenGroups.add(d.station_g_cd);
+      const coords = groupCoords.get(d.station_g_cd);
       renderNodes.push({
         station_g_cd: d.station_g_cd,
         station_name: d.station_name,
-        lat: d.lat,
-        lon: d.lon,
+        lat: coords.lat,
+        lon: coords.lon,
         travelTime: groupTimes.get(d.station_g_cd),
       });
     });
 
-    /* Build plain edge array (join+walk, skip transfer). Walk edges first so rail draws on top */
+    /* Build plain edge array (join+walk, skip transfer). Walk edges first so rail draws on top.
+       Use group average coordinates so edges connect to the merged node position. */
     const walkEdges = [];
     const joinEdges = [];
     cy.edges().forEach((edge) => {
@@ -346,12 +366,14 @@ async function main() {
       const src = cy.getElementById(d.source).data();
       const tgt = cy.getElementById(d.target).data();
       if (!src || !tgt) return;
+      const srcCoords = groupCoords.get(src.station_g_cd);
+      const tgtCoords = groupCoords.get(tgt.station_g_cd);
       const entry = {
         id: d.id,
-        srcLat: src.lat,
-        srcLon: src.lon,
-        tgtLat: tgt.lat,
-        tgtLon: tgt.lon,
+        srcLat: srcCoords.lat,
+        srcLon: srcCoords.lon,
+        tgtLat: tgtCoords.lat,
+        tgtLon: tgtCoords.lon,
         weight: d.weight,
         color: d.color,
         edgeType: d.edgeType,
