@@ -304,10 +304,10 @@ async function main() {
   let renderEdges = []; // { id, srcPx, srcPy, tgtPx, tgtPy, weight, color, ... }
 
   /* Cached D3 selections (set by rebuildDOM, reused by updateVisibility) */
-  let selNodes, selNodeTime, selNodeLabel, selEdges, selEdgeLabel;
+  let selNodes, selNodeTime, selNodeLabel, selEdges;
 
   /* Cached raw DOM arrays + data (set by rebuildDOM, reused by setPositions) */
-  let domNodes, domNodeTime, domNodeLabel, domEdges, domEdgeLabel;
+  let domNodes, domNodeTime, domNodeLabel, domEdges;
 
   /* Reference pixel origin when positions were last fully computed */
   let refOriginX = 0, refOriginY = 0, refScale = 1;
@@ -449,8 +449,6 @@ async function main() {
       domEdges[i].setAttribute("y1", y1);
       domEdges[i].setAttribute("x2", x2);
       domEdges[i].setAttribute("y2", y2);
-      domEdgeLabel[i].setAttribute("x", (x1 + x2) / 2);
-      domEdgeLabel[i].setAttribute("y", (y1 + y2) / 2);
     }
 
     /* Record reference origin for pan offset */
@@ -530,6 +528,26 @@ async function main() {
     tooltip.style.display = "none";
   }
 
+  /* Edge hover tooltip */
+  function onEdgeMouseOver(event, d) {
+    const label = d.edgeType === "walk"
+      ? `徒歩 ${d.weight.toFixed(1)}分`
+      : `${d.weight.toFixed(1)}分`;
+    tooltip.innerHTML = label;
+    tooltip.style.display = "block";
+    tooltip.style.left = `${event.clientX + 12}px`;
+    tooltip.style.top = `${event.clientY + 12}px`;
+  }
+
+  function onEdgeMouseMove(event) {
+    tooltip.style.left = `${event.clientX + 12}px`;
+    tooltip.style.top = `${event.clientY + 12}px`;
+  }
+
+  function onEdgeMouseOut() {
+    tooltip.style.display = "none";
+  }
+
   /* Context menu on right-click */
   const contextMenu = document.getElementById("context-menu");
 
@@ -596,17 +614,11 @@ async function main() {
       .attr("stroke", (d) => d.color)
       .attr("stroke-width", (d) => d.edgeType === "walk" ? 0.75 : 3)
       .attr("stroke-opacity", (d) => d.edgeType === "walk" ? 0.5 : 0.85)
-      .attr("stroke-dasharray", (d) => d.edgeType === "walk" ? "3,2" : null);
-
-    /* Edge labels */
-    selEdgeLabel = g.selectAll("text.edge-label")
-      .data(renderEdges, (d) => d.id)
-      .join("text")
-      .attr("class", "edge-label")
-      .attr("text-anchor", "middle")
-      .attr("font-size", "9px")
-      .attr("fill", "#555")
-      .text((d) => `${d.weight.toFixed(1)}分`);
+      .attr("stroke-dasharray", (d) => d.edgeType === "walk" ? "3,2" : null)
+      .style("pointer-events", "auto")
+      .on("mouseover", onEdgeMouseOver)
+      .on("mousemove", onEdgeMouseMove)
+      .on("mouseout", onEdgeMouseOut);
 
     /* Nodes - colored circle */
     selNodes = g.selectAll("circle.node")
@@ -674,7 +686,6 @@ async function main() {
     domNodeTime = selNodeTime.nodes();
     domNodeLabel = selNodeLabel.nodes();
     domEdges = selEdges.nodes();
-    domEdgeLabel = selEdgeLabel.nodes();
 
     /* Apply visibility and positions */
     prevDetailLevel = -1;
@@ -686,11 +697,9 @@ async function main() {
     /* Show/hide elements and adjust sizes based on zoom level without touching DOM structure */
     const zoom = map.getZoom();
     const showDetails = zoom >= 12;
-    const showEdgeLabels = zoom >= 14;
     const nodeRadius = getNodeRadius(zoom);
 
     selEdges.attr("display", showDetails ? null : "none");
-    selEdgeLabel.attr("display", showEdgeLabels ? null : "none");
     selNodeTime.attr("display", showDetails ? null : "none")
       .attr("font-size", `${Math.max(nodeRadius - 2, 7)}px`);
     selNodeLabel.attr("display", showDetails ? null : "none");
@@ -700,7 +709,6 @@ async function main() {
   }
 
   function getDetailLevel(zoom) {
-    if (zoom >= 14) return 2; // nodes + labels + edges + edge labels
     if (zoom >= 12) return 1; // nodes + labels + edges
     return 0; // nodes only
   }
