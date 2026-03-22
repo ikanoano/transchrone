@@ -302,12 +302,13 @@ async function main() {
   /* Pre-extract plain arrays for rendering (computed once, reused on every pan/zoom) */
   let renderNodes = []; // { station_g_cd, station_name, px, py, travelTime, ... }
   let renderEdgeGroups = []; // { key, color, edgeType, segments: Float64Array }
+  let renderWalkLabels = []; // { srcPx, srcPy, tgtPx, tgtPy, weight } for walk edge labels
 
   /* Cached D3 selections (set by rebuildDOM, reused by updateVisibility) */
-  let selNodeGroups, selEdgePaths;
+  let selNodeGroups, selEdgePaths, selWalkLabels;
 
   /* Cached raw DOM arrays + data (set by rebuildDOM, reused by setPositions) */
-  let domNodeGroups, domEdgePaths;
+  let domNodeGroups, domEdgePaths, domWalkLabels;
 
   /* Reference pixel origin when positions were last fully computed */
   let refOriginX = 0, refOriginY = 0, refScale = 1;
@@ -378,6 +379,7 @@ async function main() {
        Each group accumulates segment coordinates as a flat array.
        Walk groups are placed first so rail draws on top. */
     const edgeGroupMap = new Map();
+    const walkLabels = [];
     cy.edges().forEach((edge) => {
       const d = edge.data();
       if (d.edgeType === "transfer") return;
@@ -396,7 +398,16 @@ async function main() {
         edgeGroupMap.set(key, grp);
       }
       grp.segments.push(srcProj.px, srcProj.py, tgtProj.px, tgtProj.py);
+
+      if (d.edgeType === "walk") {
+        walkLabels.push({
+          srcPx: srcProj.px, srcPy: srcProj.py,
+          tgtPx: tgtProj.px, tgtPy: tgtProj.py,
+          weight: d.weight,
+        });
+      }
     });
+    renderWalkLabels = walkLabels;
     /* Walk groups first, then join groups */
     const walkGroups = [];
     const joinGroups = [];
@@ -449,6 +460,13 @@ async function main() {
         d += `M${segs[j] * scale - ox},${segs[j + 1] * scale - oy}L${segs[j + 2] * scale - ox},${segs[j + 3] * scale - oy}`;
       }
       domEdgePaths[i].setAttribute("d", d);
+    }
+
+    /* Walk edge labels */
+    for (let i = 0, n = renderWalkLabels.length; i < n; i++) {
+      const w = renderWalkLabels[i];
+      domWalkLabels[i].setAttribute("x", (w.srcPx + w.tgtPx) / 2 * scale - ox);
+      domWalkLabels[i].setAttribute("y", (w.srcPy + w.tgtPy) / 2 * scale - oy);
     }
 
     /* Record reference origin for pan offset */
@@ -597,6 +615,16 @@ async function main() {
       .attr("stroke-opacity", (d) => d.edgeType === "walk" ? 0.5 : 0.85)
       .attr("stroke-dasharray", (d) => d.edgeType === "walk" ? "3,2" : null);
 
+    /* Walk edge labels */
+    selWalkLabels = g.selectAll("text.walk-label")
+      .data(renderWalkLabels)
+      .join("text")
+      .attr("class", "walk-label")
+      .attr("text-anchor", "middle")
+      .attr("font-size", "9px")
+      .attr("fill", "#555")
+      .text((d) => `${d.weight.toFixed(1)}分`);
+
     /* Nodes - one <g> per station containing circle + time text + name label */
     selNodeGroups = g.selectAll("g.node-group")
       .data(renderNodes, (d) => d.station_g_cd)
@@ -663,6 +691,7 @@ async function main() {
     /* Cache raw DOM arrays for setPositions */
     domNodeGroups = selNodeGroups.nodes();
     domEdgePaths = selEdgePaths.nodes();
+    domWalkLabels = selWalkLabels.nodes();
 
     /* Apply visibility and positions */
     prevDetailLevel = -1;
@@ -674,9 +703,11 @@ async function main() {
     /* Show/hide elements and adjust sizes based on zoom level without touching DOM structure */
     const zoom = map.getZoom();
     const showDetails = zoom >= 12;
+    const showWalkLabels = zoom >= 14;
     const nodeRadius = getNodeRadius(zoom);
 
     selEdgePaths.attr("display", showDetails ? null : "none");
+    selWalkLabels.attr("display", showWalkLabels ? null : "none");
     g.selectAll("text.node-time").attr("display", showDetails ? null : "none")
       .attr("font-size", `${Math.max(nodeRadius - 2, 7)}px`);
     g.selectAll("text.node-label").attr("display", showDetails ? null : "none");
@@ -686,6 +717,7 @@ async function main() {
   }
 
   function getDetailLevel(zoom) {
+    if (zoom >= 14) return 2; // nodes + labels + edges + walk labels
     if (zoom >= 12) return 1; // nodes + labels + edges
     return 0; // nodes only
   }
