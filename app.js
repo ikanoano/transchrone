@@ -53,11 +53,13 @@ async function main() {
   const loading = document.getElementById("loading");
   loading.classList.add("active");
 
-  /* Load all CSV data */
+  /* Load manifest to resolve CSV filenames, then load CSV data */
+  const manifest = await fetch("ekidata/manifest.json").then((r) => r.json());
+  console.log("[transchrone] manifest:", manifest);
   const [stationRows, joinRows, lineRows] = await Promise.all([
-    loadCSV("ekidata/station20240426free.csv"),
-    loadCSV("ekidata/join20240426.csv"),
-    loadCSV("ekidata/line20240426free.csv"),
+    loadCSV(`ekidata/${manifest.station}`),
+    loadCSV(`ekidata/${manifest.join}`),
+    loadCSV(`ekidata/${manifest.line}`),
   ]);
 
   /* Build line color map */
