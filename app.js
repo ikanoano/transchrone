@@ -302,12 +302,13 @@ async function main() {
   /* Pre-extract plain arrays for rendering (computed once, reused on every pan/zoom) */
   let renderNodes = []; // { station_g_cd, station_name, px, py, travelTime, ... }
   let renderEdges = []; // { id, srcPx, srcPy, tgtPx, tgtPy, weight, color, ... }
+  let renderEdgeGroups = []; // { key, color, edgeType, edges[] } - edges grouped by color+edgeType
 
   /* Cached D3 selections (set by rebuildDOM, reused by updateVisibility) */
-  let selNodes, selNodeTime, selNodeLabel, selEdges;
+  let selNodeGroups, selEdgePaths;
 
   /* Cached raw DOM arrays + data (set by rebuildDOM, reused by setPositions) */
-  let domNodes, domNodeTime, domNodeLabel, domEdges;
+  let domNodeGroups, domEdgePaths;
 
   /* Reference pixel origin when positions were last fully computed */
   let refOriginX = 0, refOriginY = 0, refScale = 1;
@@ -403,6 +404,19 @@ async function main() {
     });
     renderEdges = [...walkEdges, ...joinEdges];
 
+    /* Group edges by color + edgeType for batched <path> rendering */
+    const edgeGroupMap = new Map();
+    for (const e of renderEdges) {
+      const key = `${e.edgeType}_${e.color}`;
+      let grp = edgeGroupMap.get(key);
+      if (!grp) {
+        grp = { key, color: e.color, edgeType: e.edgeType, edges: [] };
+        edgeGroupMap.set(key, grp);
+      }
+      grp.edges.push(e);
+    }
+    renderEdgeGroups = Array.from(edgeGroupMap.values());
+
     /* Free the temporary Cytoscape instance */
     cy.destroy();
   }
@@ -427,28 +441,26 @@ async function main() {
     const nodeRadius = getNodeRadius(zoom);
     const labelOffsetX = nodeRadius + 3;
 
+    /* Node groups: one transform per station */
     for (let i = 0, n = renderNodes.length; i < n; i++) {
       const d = renderNodes[i];
       const x = d.px * scale - ox;
       const y = d.py * scale - oy;
-      domNodes[i].setAttribute("cx", x);
-      domNodes[i].setAttribute("cy", y);
-      domNodeTime[i].setAttribute("x", x);
-      domNodeTime[i].setAttribute("y", y);
-      domNodeLabel[i].setAttribute("x", x + labelOffsetX);
-      domNodeLabel[i].setAttribute("y", y);
+      domNodeGroups[i].setAttribute("transform", `translate(${x},${y})`);
     }
+    /* Update label offset (depends on zoom-level node radius) */
+    g.selectAll("text.node-label").attr("x", labelOffsetX);
 
-    for (let i = 0, n = renderEdges.length; i < n; i++) {
-      const d = renderEdges[i];
-      const x1 = d.srcPx * scale - ox;
-      const y1 = d.srcPy * scale - oy;
-      const x2 = d.tgtPx * scale - ox;
-      const y2 = d.tgtPy * scale - oy;
-      domEdges[i].setAttribute("x1", x1);
-      domEdges[i].setAttribute("y1", y1);
-      domEdges[i].setAttribute("x2", x2);
-      domEdges[i].setAttribute("y2", y2);
+    /* Edge paths: one d attribute per color group */
+    for (let i = 0, n = renderEdgeGroups.length; i < n; i++) {
+      const grp = renderEdgeGroups[i];
+      const edges = grp.edges;
+      let d = "";
+      for (let j = 0, m = edges.length; j < m; j++) {
+        const e = edges[j];
+        d += `M${e.srcPx * scale - ox},${e.srcPy * scale - oy}L${e.tgtPx * scale - ox},${e.tgtPy * scale - oy}`;
+      }
+      domEdgePaths[i].setAttribute("d", d);
     }
 
     /* Record reference origin for pan offset */
@@ -528,26 +540,6 @@ async function main() {
     tooltip.style.display = "none";
   }
 
-  /* Edge hover tooltip */
-  function onEdgeMouseOver(event, d) {
-    const label = d.edgeType === "walk"
-      ? `徒歩 ${d.weight.toFixed(1)}分`
-      : `${d.weight.toFixed(1)}分`;
-    tooltip.innerHTML = label;
-    tooltip.style.display = "block";
-    tooltip.style.left = `${event.clientX + 12}px`;
-    tooltip.style.top = `${event.clientY + 12}px`;
-  }
-
-  function onEdgeMouseMove(event) {
-    tooltip.style.left = `${event.clientX + 12}px`;
-    tooltip.style.top = `${event.clientY + 12}px`;
-  }
-
-  function onEdgeMouseOut() {
-    tooltip.style.display = "none";
-  }
-
   /* Context menu on right-click */
   const contextMenu = document.getElementById("context-menu");
 
@@ -606,32 +598,22 @@ async function main() {
     /* Rebuild all SVG elements (called only when data changes after recalculate) */
     g.selectAll("*").remove();
 
-    /* Edges - always created, visibility controlled by updateVisibility */
-    selEdges = g.selectAll("line.edge")
-      .data(renderEdges, (d) => d.id)
-      .join("line")
-      .attr("class", "edge")
+    /* Edges - one <path> per color+edgeType group */
+    selEdgePaths = g.selectAll("path.edge-group")
+      .data(renderEdgeGroups, (d) => d.key)
+      .join("path")
+      .attr("class", "edge-group")
+      .attr("fill", "none")
       .attr("stroke", (d) => d.color)
       .attr("stroke-width", (d) => d.edgeType === "walk" ? 0.75 : 3)
       .attr("stroke-opacity", (d) => d.edgeType === "walk" ? 0.5 : 0.85)
-      .attr("stroke-dasharray", (d) => d.edgeType === "walk" ? "3,2" : null)
-      .style("pointer-events", "auto")
-      .on("mouseover", onEdgeMouseOver)
-      .on("mousemove", onEdgeMouseMove)
-      .on("mouseout", onEdgeMouseOut);
+      .attr("stroke-dasharray", (d) => d.edgeType === "walk" ? "3,2" : null);
 
-    /* Nodes - colored circle */
-    selNodes = g.selectAll("circle.node")
+    /* Nodes - one <g> per station containing circle + time text + name label */
+    selNodeGroups = g.selectAll("g.node-group")
       .data(renderNodes, (d) => d.station_g_cd)
-      .join("circle")
-      .attr("class", "node")
-      .attr("fill", (d) =>
-        d.travelTime !== undefined && isFinite(d.travelTime)
-          ? timeToColor(d.travelTime)
-          : "#888"
-      )
-      .attr("stroke", "#fff")
-      .attr("stroke-width", 1)
+      .join("g")
+      .attr("class", "node-group")
       .style("cursor", "pointer")
       .style("pointer-events", "auto")
       .on("mousedown", onStationMouseDown)
@@ -641,11 +623,24 @@ async function main() {
       .on("mouseout", onStationMouseOut)
       .on("contextmenu", onStationContextMenu);
 
+    /* Circle inside each node group (positioned at origin of the group) */
+    selNodeGroups.append("circle")
+      .attr("class", "node")
+      .attr("cx", 0)
+      .attr("cy", 0)
+      .attr("fill", (d) =>
+        d.travelTime !== undefined && isFinite(d.travelTime)
+          ? timeToColor(d.travelTime)
+          : "#888"
+      )
+      .attr("stroke", "#fff")
+      .attr("stroke-width", 1);
+
     /* Travel time text centered inside the node circle */
-    selNodeTime = g.selectAll("text.node-time")
-      .data(renderNodes, (d) => d.station_g_cd)
-      .join("text")
+    selNodeGroups.append("text")
       .attr("class", "node-time")
+      .attr("x", 0)
+      .attr("y", 0)
       .attr("text-anchor", "middle")
       .attr("dominant-baseline", "central")
       .attr("font-weight", "bold")
@@ -653,24 +648,16 @@ async function main() {
       .attr("stroke", "#fff")
       .attr("stroke-width", 2.5)
       .attr("paint-order", "stroke")
-      .style("cursor", "pointer")
-      .style("pointer-events", "auto")
-      .on("mousedown", onStationMouseDown)
-      .on("click", onStationClick)
-      .on("mouseover", onStationMouseOver)
-      .on("mousemove", onStationMouseMove)
-      .on("mouseout", onStationMouseOut)
       .text((d) =>
         d.travelTime !== undefined && isFinite(d.travelTime)
           ? Math.round(d.travelTime)
           : ""
       );
 
-    /* Station name labels with white outline */
-    selNodeLabel = g.selectAll("text.node-label")
-      .data(renderNodes, (d) => d.station_g_cd)
-      .join("text")
+    /* Station name label with white outline */
+    selNodeGroups.append("text")
       .attr("class", "node-label")
+      .attr("y", 0)
       .attr("font-size", "12px")
       .attr("font-weight", "bold")
       .attr("fill", "#000")
@@ -678,14 +665,16 @@ async function main() {
       .attr("stroke-width", 3)
       .attr("paint-order", "stroke")
       .attr("dominant-baseline", "central")
-      .style("pointer-events", "none")
+      .style("pointer-events", "none");
+    /* x offset set by setPositions based on node radius */
+
+    /* Station name set on the label text */
+    selNodeGroups.select("text.node-label")
       .text((d) => d.station_name);
 
-    /* Cache raw DOM node arrays for updatePositions */
-    domNodes = selNodes.nodes();
-    domNodeTime = selNodeTime.nodes();
-    domNodeLabel = selNodeLabel.nodes();
-    domEdges = selEdges.nodes();
+    /* Cache raw DOM arrays for setPositions */
+    domNodeGroups = selNodeGroups.nodes();
+    domEdgePaths = selEdgePaths.nodes();
 
     /* Apply visibility and positions */
     prevDetailLevel = -1;
@@ -699,11 +688,11 @@ async function main() {
     const showDetails = zoom >= 12;
     const nodeRadius = getNodeRadius(zoom);
 
-    selEdges.attr("display", showDetails ? null : "none");
-    selNodeTime.attr("display", showDetails ? null : "none")
+    selEdgePaths.attr("display", showDetails ? null : "none");
+    g.selectAll("text.node-time").attr("display", showDetails ? null : "none")
       .attr("font-size", `${Math.max(nodeRadius - 2, 7)}px`);
-    selNodeLabel.attr("display", showDetails ? null : "none");
-    selNodes.attr("r", nodeRadius);
+    g.selectAll("text.node-label").attr("display", showDetails ? null : "none");
+    g.selectAll("circle.node").attr("r", nodeRadius);
 
     prevDetailLevel = getDetailLevel(zoom);
   }
