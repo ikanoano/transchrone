@@ -473,6 +473,60 @@ async function main() {
     tooltip.style.display = "none";
   }
 
+  /* Context menu on right-click */
+  const contextMenu = document.getElementById("context-menu");
+
+  function hideContextMenu() {
+    contextMenu.style.display = "none";
+  }
+
+  function onStationContextMenu(event, d) {
+    event.preventDefault();
+    event.stopPropagation();
+    tooltip.style.display = "none";
+
+    const members = stationGroupMembers.get(d.station_g_cd) || [];
+    const seenLines = new Set();
+    const lineNames = [];
+    for (const station_cd of members) {
+      const st = stations.get(station_cd);
+      if (!st || seenLines.has(st.line_cd)) continue;
+      seenLines.add(st.line_cd);
+      lineNames.push(lineNameMap.get(st.line_cd) || `路線${st.line_cd}`);
+    }
+    const timeStr = d.travelTime !== undefined && isFinite(d.travelTime)
+      ? `${Math.round(d.travelTime)}分`
+      : "";
+
+    contextMenu.innerHTML = "";
+
+    /* Menu item helper */
+    function addItem(label, action) {
+      const div = document.createElement("div");
+      div.textContent = label;
+      div.addEventListener("click", () => { hideContextMenu(); action(); });
+      contextMenu.appendChild(div);
+    }
+
+    addItem(`「${d.station_name}」をコピー`, () => {
+      navigator.clipboard.writeText(d.station_name);
+    });
+
+    for (const name of lineNames) {
+      addItem(`「${name}」をコピー`, () => {
+        navigator.clipboard.writeText(name);
+      });
+    }
+
+    contextMenu.style.display = "block";
+    contextMenu.style.left = `${event.clientX}px`;
+    contextMenu.style.top = `${event.clientY}px`;
+  }
+
+  /* Hide context menu on any click or map interaction */
+  document.addEventListener("click", hideContextMenu);
+  map.on("movestart", hideContextMenu);
+
   function rebuildDOM() {
     /* Rebuild all SVG elements (called only when data changes after recalculate) */
     g.selectAll("*").remove();
@@ -515,7 +569,8 @@ async function main() {
       .on("click", onStationClick)
       .on("mouseover", onStationMouseOver)
       .on("mousemove", onStationMouseMove)
-      .on("mouseout", onStationMouseOut);
+      .on("mouseout", onStationMouseOut)
+      .on("contextmenu", onStationContextMenu);
 
     /* Travel time text centered inside the node circle */
     g.selectAll("text.node-time")

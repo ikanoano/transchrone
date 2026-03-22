@@ -53,6 +53,17 @@
     line-height: 1.6;
   }
   #tooltip .line-entry { white-space: nowrap; }
+  #context-menu {
+    display: none;
+    position: fixed; z-index: 10001;
+    background: #fff; border: 1px solid #ccc; border-radius: 4px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+    min-width: 160px; padding: 4px 0; font-size: 13px;
+  }
+  #context-menu div {
+    padding: 6px 14px; cursor: pointer;
+  }
+  #context-menu div:hover { background: #e8f0fe; }
   #tooltip .line-dot {
     display: inline-block; width: 10px; height: 10px;
     border-radius: 50%; margin-right: 4px; vertical-align: middle;
@@ -67,6 +78,7 @@
 </div>
 <div id="loading">計算中...</div>
 <div id="tooltip"></div>
+<div id="context-menu"></div>
 <div id="info">
   <span id="origin-label">始点: 東京</span> |
   出典: <a href="https://ekidata.jp/" target="_blank">駅データ.jp</a>
