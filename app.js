@@ -181,9 +181,11 @@ async function main() {
   const svg = d3.select(map.getPanes().overlayPane).select("svg");
   const g = svg.append("g").attr("class", "leaflet-zoom-hide");
 
-  /* --- Dijkstra and rendering --- */
+  /* --- Dijkstra --- */
 
-  let currentGroupCd = INITIAL_STATION_G_CD;
+  /* Pre-extract plain arrays for rendering (computed once, reused on every pan/zoom) */
+  let renderNodes = []; // { station_g_cd, station_name, lat, lon, travelTime }
+  let renderEdges = []; // { id, srcLat, srcLon, tgtLat, tgtLon, weight, color }
 
   function runDijkstra(origin_g_cd) {
     /* Copy graph for computation */
@@ -205,8 +207,7 @@ async function main() {
       }
     });
 
-    /* Run Dijkstra from first member of origin group */
-    if (originMembers.length === 0) return null;
+    if (originMembers.length === 0) return;
     const sourceNode = cy.getElementById(String(originMembers[0]));
     const dijkstra = cy
       .elements()
@@ -222,75 +223,103 @@ async function main() {
       }
     });
 
-    /* Attach times back to nodes */
+    /* Build plain node array (one per station_g_cd) */
+    const seenGroups = new Set();
+    renderNodes = [];
     cy.nodes().forEach((node) => {
-      const g_cd = node.data("station_g_cd");
-      node.data("travelTime", groupTimes.get(g_cd));
+      const d = node.data();
+      if (seenGroups.has(d.station_g_cd)) return;
+      seenGroups.add(d.station_g_cd);
+      renderNodes.push({
+        station_g_cd: d.station_g_cd,
+        station_name: d.station_name,
+        lat: d.lat,
+        lon: d.lon,
+        travelTime: groupTimes.get(d.station_g_cd),
+      });
     });
 
-    return cy;
+    /* Build plain edge array (join edges only) */
+    renderEdges = [];
+    cy.edges().forEach((edge) => {
+      const d = edge.data();
+      if (d.edgeType === "transfer") return;
+      const src = cy.getElementById(d.source).data();
+      const tgt = cy.getElementById(d.target).data();
+      if (!src || !tgt) return;
+      renderEdges.push({
+        id: d.id,
+        srcLat: src.lat,
+        srcLon: src.lon,
+        tgtLat: tgt.lat,
+        tgtLon: tgt.lon,
+        weight: d.weight,
+        color: d.color,
+      });
+    });
+
+    /* Free the temporary Cytoscape instance */
+    cy.destroy();
   }
 
-  function render(cy) {
+  /* --- Rendering --- */
+
+  let prevDetailLevel = -1; // track zoom detail level to avoid unnecessary DOM rebuilds
+
+  function updatePositions() {
+    /* Update pixel positions of existing SVG elements */
+    g.selectAll("circle.node")
+      .attr("cx", (d) => map.latLngToLayerPoint([d.lat, d.lon]).x)
+      .attr("cy", (d) => map.latLngToLayerPoint([d.lat, d.lon]).y);
+
+    const nodeRadius = map.getZoom() >= 12 ? 5 : 3;
+    g.selectAll("text.node-label")
+      .attr("x", (d) => map.latLngToLayerPoint([d.lat, d.lon]).x + nodeRadius + 2)
+      .attr("y", (d) => map.latLngToLayerPoint([d.lat, d.lon]).y + 3);
+
+    g.selectAll("line.edge")
+      .attr("x1", (d) => map.latLngToLayerPoint([d.srcLat, d.srcLon]).x)
+      .attr("y1", (d) => map.latLngToLayerPoint([d.srcLat, d.srcLon]).y)
+      .attr("x2", (d) => map.latLngToLayerPoint([d.tgtLat, d.tgtLon]).x)
+      .attr("y2", (d) => map.latLngToLayerPoint([d.tgtLat, d.tgtLon]).y);
+
+    g.selectAll("text.edge-label")
+      .attr("x", (d) => {
+        const x1 = map.latLngToLayerPoint([d.srcLat, d.srcLon]).x;
+        const x2 = map.latLngToLayerPoint([d.tgtLat, d.tgtLon]).x;
+        return (x1 + x2) / 2;
+      })
+      .attr("y", (d) => {
+        const y1 = map.latLngToLayerPoint([d.srcLat, d.srcLon]).y;
+        const y2 = map.latLngToLayerPoint([d.tgtLat, d.tgtLon]).y;
+        return (y1 + y2) / 2;
+      });
+  }
+
+  function rebuildDOM() {
+    /* Rebuild SVG elements when data changes or detail level changes */
     g.selectAll("*").remove();
-    if (!cy) return;
 
     const zoom = map.getZoom();
     const showDetails = zoom >= 12;
     const showEdgeLabels = zoom >= 14;
+    const nodeRadius = showDetails ? 5 : 3;
 
-    /* Prepare node data */
-    const nodesData = [];
-    const seenGroups = new Set();
-    cy.nodes().forEach((node) => {
-      const d = node.data();
-      /* For rendering, show one node per station_g_cd (the one with smallest station_cd) */
-      if (seenGroups.has(d.station_g_cd)) return;
-      seenGroups.add(d.station_g_cd);
-      nodesData.push(d);
-    });
-
-    /* Prepare edge data (only join edges, skip transfers) */
-    const edgesData = [];
-    if (showDetails) {
-      cy.edges().forEach((edge) => {
-        const d = edge.data();
-        if (d.edgeType === "transfer") return;
-        const srcData = cy.getElementById(d.source).data();
-        const tgtData = cy.getElementById(d.target).data();
-        if (!srcData || !tgtData) return;
-        edgesData.push({ ...d, srcLat: srcData.lat, srcLon: srcData.lon, tgtLat: tgtData.lat, tgtLon: tgtData.lon });
-      });
-    }
-
-    /* Project lat/lon to pixel */
-    function project(lat, lon) {
-      const p = map.latLngToLayerPoint([lat, lon]);
-      return p;
-    }
-
-    /* Draw edges */
+    /* Edges */
     if (showDetails) {
       g.selectAll("line.edge")
-        .data(edgesData)
+        .data(renderEdges, (d) => d.id)
         .join("line")
         .attr("class", "edge")
-        .attr("x1", (d) => project(d.srcLat, d.srcLon).x)
-        .attr("y1", (d) => project(d.srcLat, d.srcLon).y)
-        .attr("x2", (d) => project(d.tgtLat, d.tgtLon).x)
-        .attr("y2", (d) => project(d.tgtLat, d.tgtLon).y)
         .attr("stroke", (d) => d.color)
         .attr("stroke-width", 1.5)
         .attr("stroke-opacity", 0.6);
 
-      /* Edge labels */
       if (showEdgeLabels) {
         g.selectAll("text.edge-label")
-          .data(edgesData)
+          .data(renderEdges, (d) => d.id)
           .join("text")
           .attr("class", "edge-label")
-          .attr("x", (d) => (project(d.srcLat, d.srcLon).x + project(d.tgtLat, d.tgtLon).x) / 2)
-          .attr("y", (d) => (project(d.srcLat, d.srcLon).y + project(d.tgtLat, d.tgtLon).y) / 2)
           .attr("text-anchor", "middle")
           .attr("font-size", "9px")
           .attr("fill", "#555")
@@ -298,15 +327,11 @@ async function main() {
       }
     }
 
-    /* Draw nodes */
-    const nodeRadius = showDetails ? 5 : 3;
-
+    /* Nodes */
     g.selectAll("circle.node")
-      .data(nodesData)
+      .data(renderNodes, (d) => d.station_g_cd)
       .join("circle")
       .attr("class", "node")
-      .attr("cx", (d) => project(d.lat, d.lon).x)
-      .attr("cy", (d) => project(d.lat, d.lon).y)
       .attr("r", nodeRadius)
       .attr("fill", (d) =>
         d.travelTime !== undefined && isFinite(d.travelTime)
@@ -324,11 +349,9 @@ async function main() {
     /* Node labels */
     if (showDetails) {
       g.selectAll("text.node-label")
-        .data(nodesData)
+        .data(renderNodes, (d) => d.station_g_cd)
         .join("text")
         .attr("class", "node-label")
-        .attr("x", (d) => project(d.lat, d.lon).x + nodeRadius + 2)
-        .attr("y", (d) => project(d.lat, d.lon).y + 3)
         .attr("font-size", "10px")
         .attr("fill", "#222")
         .attr("pointer-events", "none")
@@ -340,28 +363,39 @@ async function main() {
           return `${d.station_name} ${t}`;
         });
     }
+
+    /* Set positions after DOM is built */
+    updatePositions();
+  }
+
+  function getDetailLevel(zoom) {
+    if (zoom >= 14) return 2; // nodes + labels + edges + edge labels
+    if (zoom >= 12) return 1; // nodes + labels + edges
+    return 0; // nodes only
   }
 
   function recalculate(station_g_cd, station_name) {
     const loading = document.getElementById("loading");
     loading.classList.add("active");
-    currentGroupCd = station_g_cd;
 
-    /* Use setTimeout to let the loading indicator render */
     setTimeout(() => {
-      const cy = runDijkstra(station_g_cd);
-      render(cy);
+      runDijkstra(station_g_cd);
+      prevDetailLevel = -1; // force DOM rebuild
+      rebuildDOM();
       document.getElementById("origin-label").textContent = `始点: ${station_name || station_g_cd}`;
       loading.classList.remove("active");
-      /* Store computed graph for re-render on zoom/pan */
-      window._currentCy = cy;
     }, 50);
   }
 
-  /* Re-render on map view change */
+  /* On map view change: rebuild DOM only if detail level changed, otherwise just update positions */
   map.on("moveend", () => {
-    if (window._currentCy) {
-      render(window._currentCy);
+    if (renderNodes.length === 0) return;
+    const newLevel = getDetailLevel(map.getZoom());
+    if (newLevel !== prevDetailLevel) {
+      prevDetailLevel = newLevel;
+      rebuildDOM();
+    } else {
+      updatePositions();
     }
   });
 
