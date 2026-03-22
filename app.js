@@ -169,17 +169,27 @@ async function main() {
 
   /* --- Leaflet map setup --- */
 
-  const map = L.map("map", { preferCanvas: true }).setView([35.681, 139.767], 10);
+  const map = L.map("map").setView([35.681, 139.767], 10);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     attribution: "&copy; OpenStreetMap contributors",
     maxZoom: 19,
   }).addTo(map);
 
-  /* D3 SVG overlay */
-  const svgLayer = L.svg({ interactive: true });
-  svgLayer.addTo(map);
-  const svg = d3.select(map.getPanes().overlayPane).select("svg");
-  const g = svg.append("g").attr("class", "leaflet-zoom-hide");
+  /* D3 SVG overlay - use a custom pane with pointer-events enabled */
+  const graphPane = map.createPane("graphPane");
+  graphPane.style.zIndex = 450;
+  graphPane.style.pointerEvents = "auto";
+
+  const svgEl = d3.select(graphPane).append("svg")
+    .style("position", "absolute")
+    .style("top", "0")
+    .style("left", "0")
+    .style("width", "100%")
+    .style("height", "100%")
+    .style("overflow", "visible")
+    .style("pointer-events", "none"); // SVG itself transparent, children opt-in
+  const g = svgEl.append("g").attr("class", "leaflet-zoom-hide");
+  console.log("[transchrone] SVG overlay initialized", { pane: graphPane, svg: svgEl.node() });
 
   /* --- Dijkstra --- */
 
@@ -340,9 +350,12 @@ async function main() {
       )
       .attr("stroke", "#fff")
       .attr("stroke-width", 0.5)
-      .attr("cursor", "pointer")
+      .style("cursor", "pointer")
+      .style("pointer-events", "auto")
       .on("click", (event, d) => {
+        console.log("[transchrone] node clicked:", d.station_name, "station_g_cd:", d.station_g_cd);
         event.stopPropagation();
+        event.preventDefault();
         recalculate(d.station_g_cd, d.station_name);
       });
 
@@ -354,7 +367,14 @@ async function main() {
         .attr("class", "node-label")
         .attr("font-size", "10px")
         .attr("fill", "#222")
-        .attr("pointer-events", "none")
+        .style("cursor", "pointer")
+        .style("pointer-events", "auto")
+        .on("click", (event, d) => {
+          console.log("[transchrone] label clicked:", d.station_name, "station_g_cd:", d.station_g_cd);
+          event.stopPropagation();
+          event.preventDefault();
+          recalculate(d.station_g_cd, d.station_name);
+        })
         .text((d) => {
           const t =
             d.travelTime !== undefined && isFinite(d.travelTime)
@@ -375,13 +395,16 @@ async function main() {
   }
 
   function recalculate(station_g_cd, station_name) {
+    console.log("[transchrone] recalculate called:", station_name, "station_g_cd:", station_g_cd);
     const loading = document.getElementById("loading");
     loading.classList.add("active");
 
     setTimeout(() => {
+      console.log("[transchrone] running Dijkstra for station_g_cd:", station_g_cd);
       runDijkstra(station_g_cd);
       prevDetailLevel = -1; // force DOM rebuild
       rebuildDOM();
+      console.log("[transchrone] rebuildDOM done, nodes:", renderNodes.length, "edges:", renderEdges.length);
       document.getElementById("origin-label").textContent = `始点: ${station_name || station_g_cd}`;
       loading.classList.remove("active");
     }, 50);
