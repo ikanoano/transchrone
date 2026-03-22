@@ -56,11 +56,18 @@ async function main() {
   /* Load manifest to resolve CSV filenames, then load CSV data */
   const manifest = await fetch("ekidata/manifest.json").then((r) => r.json());
   console.log("[transchrone] manifest:", manifest);
-  const [stationRows, joinRows, lineRows] = await Promise.all([
+  const [stationRows, joinRows, lineRows, prefRows] = await Promise.all([
     loadCSV(`ekidata/${manifest.station}`),
     loadCSV(`ekidata/${manifest.join}`),
     loadCSV(`ekidata/${manifest.line}`),
+    loadCSV("ekidata/pref.csv"),
   ]);
+
+  /* Build pref_cd -> pref_name map */
+  const prefNameMap = new Map();
+  for (const row of prefRows) {
+    prefNameMap.set(Number(row.pref_cd), row.pref_name);
+  }
 
   /* Build line color map */
   const lineColorMap = new Map();
@@ -85,6 +92,7 @@ async function main() {
     const station_cd = Number(row.station_cd);
     const station_g_cd = Number(row.station_g_cd);
     const line_cd = Number(row.line_cd);
+    const pref_cd = Number(row.pref_cd);
     const lat = Number(row.lat);
     const lon = Number(row.lon);
     stations.set(station_cd, {
@@ -92,6 +100,7 @@ async function main() {
       station_g_cd,
       station_name: row.station_name,
       line_cd,
+      pref_cd,
       lat,
       lon,
     });
@@ -99,6 +108,16 @@ async function main() {
       stationGroupMembers.set(station_g_cd, []);
     }
     stationGroupMembers.get(station_g_cd).push(station_cd);
+  }
+
+  /* Build unique station list for search (one per station_g_cd) */
+  const stationIndex = []; // { station_g_cd, station_name, pref_name, lat, lon }
+  const seenSearchGroups = new Set();
+  for (const [, st] of stations) {
+    if (seenSearchGroups.has(st.station_g_cd)) continue;
+    seenSearchGroups.add(st.station_g_cd);
+    const pref_name = prefNameMap.get(st.pref_cd) || "";
+    stationIndex.push({ station_g_cd: st.station_g_cd, station_name: st.station_name, pref_name, lat: st.lat, lon: st.lon });
   }
 
   /* Build Cytoscape graph */
@@ -516,6 +535,36 @@ async function main() {
     } else {
       updatePositions();
     }
+  });
+
+  /* Search UI */
+  const searchInput = document.getElementById("search-input");
+  const searchResults = document.getElementById("search-results");
+  const MAX_RESULTS = 20;
+
+  searchInput.addEventListener("input", () => {
+    const q = searchInput.value.trim();
+    searchResults.innerHTML = "";
+    if (!q) { searchResults.style.display = "none"; return; }
+    const matches = stationIndex.filter((s) => s.station_name.includes(q)).slice(0, MAX_RESULTS);
+    if (matches.length === 0) { searchResults.style.display = "none"; return; }
+    for (const s of matches) {
+      const div = document.createElement("div");
+      div.textContent = s.pref_name ? `${s.station_name}（${s.pref_name}）` : s.station_name;
+      div.addEventListener("click", () => {
+        searchInput.value = "";
+        searchResults.style.display = "none";
+        map.setView([s.lat, s.lon], Math.max(map.getZoom(), 12));
+        recalculate(s.station_g_cd, s.station_name);
+      });
+      searchResults.appendChild(div);
+    }
+    searchResults.style.display = "block";
+  });
+
+  /* Hide results on outside click */
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#search")) searchResults.style.display = "none";
   });
 
   /* Initial calculation */
