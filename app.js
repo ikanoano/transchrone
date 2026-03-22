@@ -328,12 +328,66 @@ async function main() {
     const nodeRadius = getNodeRadius(zoom);
     const showTimeInNode = zoom >= 12;
 
-    /* Click handler shared by node circle, time text, label bg, and label text */
+    /* Distinguish click from drag: only fire recalculate if mouse barely moved */
+    let pointerDownPos = null;
+    const CLICK_THRESHOLD = 5; // px
+
+    function onStationMouseDown(event) {
+      pointerDownPos = { x: event.clientX, y: event.clientY };
+    }
+
     function onStationClick(event, d) {
+      if (pointerDownPos) {
+        const dx = event.clientX - pointerDownPos.x;
+        const dy = event.clientY - pointerDownPos.y;
+        if (dx * dx + dy * dy > CLICK_THRESHOLD * CLICK_THRESHOLD) {
+          console.log("[transchrone] click suppressed (drag detected)");
+          pointerDownPos = null;
+          return;
+        }
+      }
+      pointerDownPos = null;
       console.log("[transchrone] station clicked:", d.station_name, "station_g_cd:", d.station_g_cd);
       event.stopPropagation();
       event.preventDefault();
       recalculate(d.station_g_cd, d.station_name);
+    }
+
+    /* Tooltip on hover */
+    const tooltip = document.getElementById("tooltip");
+
+    function buildTooltipHTML(d) {
+      const members = stationGroupMembers.get(d.station_g_cd) || [];
+      const lines = [];
+      const seenLines = new Set();
+      for (const station_cd of members) {
+        const st = stations.get(station_cd);
+        if (!st || seenLines.has(st.line_cd)) continue;
+        seenLines.add(st.line_cd);
+        const color = lineColorMap.get(st.line_cd) || lineColorFromCd(st.line_cd);
+        const name = lineNameMap.get(st.line_cd) || `路線${st.line_cd}`;
+        lines.push(`<div class="line-entry"><span class="line-dot" style="background:${color}"></span>${name}</div>`);
+      }
+      const timeStr = d.travelTime !== undefined && isFinite(d.travelTime)
+        ? `${Math.round(d.travelTime)}分`
+        : "到達不可";
+      return `<strong>${d.station_name}</strong> (${timeStr})<br>${lines.join("")}`;
+    }
+
+    function onStationMouseOver(event, d) {
+      tooltip.innerHTML = buildTooltipHTML(d);
+      tooltip.style.display = "block";
+      tooltip.style.left = `${event.clientX + 12}px`;
+      tooltip.style.top = `${event.clientY + 12}px`;
+    }
+
+    function onStationMouseMove(event) {
+      tooltip.style.left = `${event.clientX + 12}px`;
+      tooltip.style.top = `${event.clientY + 12}px`;
+    }
+
+    function onStationMouseOut() {
+      tooltip.style.display = "none";
     }
 
     /* Edges */
@@ -373,7 +427,11 @@ async function main() {
       .attr("stroke-width", 1)
       .style("cursor", "pointer")
       .style("pointer-events", "auto")
-      .on("click", onStationClick);
+      .on("mousedown", onStationMouseDown)
+      .on("click", onStationClick)
+      .on("mouseover", onStationMouseOver)
+      .on("mousemove", onStationMouseMove)
+      .on("mouseout", onStationMouseOut);
 
     /* Travel time text centered inside the node circle */
     if (showTimeInNode) {
@@ -391,7 +449,11 @@ async function main() {
         .attr("paint-order", "stroke")
         .style("cursor", "pointer")
         .style("pointer-events", "auto")
+        .on("mousedown", onStationMouseDown)
         .on("click", onStationClick)
+        .on("mouseover", onStationMouseOver)
+        .on("mousemove", onStationMouseMove)
+        .on("mouseout", onStationMouseOut)
         .text((d) =>
           d.travelTime !== undefined && isFinite(d.travelTime)
             ? Math.round(d.travelTime)
@@ -412,9 +474,7 @@ async function main() {
         .attr("stroke-width", 3)
         .attr("paint-order", "stroke")
         .attr("dominant-baseline", "central")
-        .style("cursor", "pointer")
-        .style("pointer-events", "auto")
-        .on("click", onStationClick)
+        .style("pointer-events", "none")
         .text((d) => d.station_name);
     }
 
