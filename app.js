@@ -3,6 +3,9 @@
 const TRANSFER_TIME = 5;
 const SPEED_M_PER_MIN = 800;
 const DISTANCE_FACTOR = 1.05;
+const WALK_SPEED_M_PER_MIN = 80;
+const WALK_DISTANCE_THRESHOLD = 800; // meters
+const WALK_GRID_SIZE = 0.01; // degrees (~1km)
 const INITIAL_STATION_G_CD = 1130101; // Tokyo station
 
 /* --- CSV loading --- */
@@ -186,6 +189,58 @@ async function main() {
     }
   }
 
+  /* Add walk edges between nearby stations with different station_g_cd */
+  const grid = new Map(); // "gridRow,gridCol" -> [station_cd, ...]
+  for (const [station_cd, st] of stations) {
+    const key = `${Math.floor(st.lat / WALK_GRID_SIZE)},${Math.floor(st.lon / WALK_GRID_SIZE)}`;
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(station_cd);
+  }
+
+  const walkEdgeSet = new Set(); // avoid duplicate walk edges between same station_g_cd pairs
+  for (const [key, cellStations] of grid) {
+    const [row, col] = key.split(",").map(Number);
+    /* Collect stations from this cell and 8 neighbors */
+    const nearby = [];
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const neighborKey = `${row + dr},${col + dc}`;
+        const ns = grid.get(neighborKey);
+        if (ns) nearby.push(...ns);
+      }
+    }
+    /* Check pairs: each station in this cell vs all nearby */
+    for (const cd1 of cellStations) {
+      const st1 = stations.get(cd1);
+      for (const cd2 of nearby) {
+        if (cd1 >= cd2) continue; // avoid duplicates and self
+        const st2 = stations.get(cd2);
+        if (st1.station_g_cd === st2.station_g_cd) continue; // already connected by transfer edges
+        const pairKey = st1.station_g_cd < st2.station_g_cd
+          ? `${st1.station_g_cd}_${st2.station_g_cd}`
+          : `${st2.station_g_cd}_${st1.station_g_cd}`;
+        if (walkEdgeSet.has(pairKey)) continue; // one walk edge per station group pair
+        const dist = haversine(st1.lat, st1.lon, st2.lat, st2.lon);
+        if (dist > WALK_DISTANCE_THRESHOLD) continue;
+        walkEdgeSet.add(pairKey);
+        const walkTime = dist / WALK_SPEED_M_PER_MIN + TRANSFER_TIME;
+        cyElements.push({
+          group: "edges",
+          data: {
+            id: `w_${cd1}_${cd2}`,
+            source: String(cd1),
+            target: String(cd2),
+            weight: walkTime,
+            line_cd: 0,
+            color: "#666",
+            edgeType: "walk",
+          },
+        });
+      }
+    }
+  }
+  console.log("[transchrone] walk edges added:", walkEdgeSet.size);
+
   const baseCy = cytoscape({ elements: cyElements, headless: true });
 
   /* --- Leaflet map setup --- */
@@ -286,6 +341,7 @@ async function main() {
         tgtLon: tgt.lon,
         weight: d.weight,
         color: d.color,
+        edgeType: d.edgeType,
       });
     });
 
@@ -419,7 +475,8 @@ async function main() {
         .attr("class", "edge")
         .attr("stroke", (d) => d.color)
         .attr("stroke-width", 3)
-        .attr("stroke-opacity", 0.85);
+        .attr("stroke-opacity", 0.85)
+        .attr("stroke-dasharray", (d) => d.edgeType === "walk" ? "6,4" : null);
 
       if (showEdgeLabels) {
         g.selectAll("text.edge-label")
