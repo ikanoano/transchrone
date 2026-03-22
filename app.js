@@ -300,8 +300,19 @@ async function main() {
   /* --- Dijkstra --- */
 
   /* Pre-extract plain arrays for rendering (computed once, reused on every pan/zoom) */
-  let renderNodes = []; // { station_g_cd, station_name, lat, lon, travelTime }
-  let renderEdges = []; // { id, srcLat, srcLon, tgtLat, tgtLon, weight, color }
+  let renderNodes = []; // { station_g_cd, station_name, px, py, travelTime, ... }
+  let renderEdges = []; // { id, srcPx, srcPy, tgtPx, tgtPy, weight, color, ... }
+
+  /* Cached D3 selections (set by rebuildDOM, reused by updatePositions) */
+  let selNodes, selNodeTime, selNodeLabel, selEdges, selEdgeLabel;
+
+  /* Pre-compute CRS projected coordinates at zoom 0 for a lat/lon pair.
+     On each frame, layer point = projected * 2^zoom - pixelOrigin. */
+  const crs = map.options.crs;
+  function projectToZoom0(lat, lon) {
+    const p = crs.latLngToPoint(L.latLng(lat, lon), 0);
+    return { px: p.x, py: p.y };
+  }
 
   function runDijkstra(origin_g_cd) {
     /* Copy graph for computation */
@@ -347,11 +358,12 @@ async function main() {
       if (seenGroups.has(d.station_g_cd)) return;
       seenGroups.add(d.station_g_cd);
       const coords = groupCoords.get(d.station_g_cd);
+      const proj = projectToZoom0(coords.lat, coords.lon);
       renderNodes.push({
         station_g_cd: d.station_g_cd,
         station_name: d.station_name,
-        lat: coords.lat,
-        lon: coords.lon,
+        px: proj.px,
+        py: proj.py,
         travelTime: groupTimes.get(d.station_g_cd),
       });
     });
@@ -368,12 +380,14 @@ async function main() {
       if (!src || !tgt) return;
       const srcCoords = groupCoords.get(src.station_g_cd);
       const tgtCoords = groupCoords.get(tgt.station_g_cd);
+      const srcProj = projectToZoom0(srcCoords.lat, srcCoords.lon);
+      const tgtProj = projectToZoom0(tgtCoords.lat, tgtCoords.lon);
       const entry = {
         id: d.id,
-        srcLat: srcCoords.lat,
-        srcLon: srcCoords.lon,
-        tgtLat: tgtCoords.lat,
-        tgtLon: tgtCoords.lon,
+        srcPx: srcProj.px,
+        srcPy: srcProj.py,
+        tgtPx: tgtProj.px,
+        tgtPy: tgtProj.py,
         weight: d.weight,
         color: d.color,
         edgeType: d.edgeType,
@@ -398,39 +412,35 @@ async function main() {
   }
 
   function updatePositions() {
-    /* Update pixel positions of existing SVG elements */
-    const proj = (d) => map.latLngToLayerPoint([d.lat, d.lon]);
-    const nodeRadius = getNodeRadius(map.getZoom());
+    /* Compute layer coordinates from pre-projected zoom-0 coords:
+       layerX = px * scale - origin.x,  layerY = py * scale - origin.y */
+    const zoom = map.getZoom();
+    const scale = Math.pow(2, zoom);
+    const origin = map.getPixelOrigin();
+    const ox = origin.x, oy = origin.y;
+    const nodeRadius = getNodeRadius(zoom);
 
-    g.selectAll("circle.node")
-      .attr("cx", (d) => proj(d).x)
-      .attr("cy", (d) => proj(d).y);
+    selNodes
+      .attr("cx", (d) => d.px * scale - ox)
+      .attr("cy", (d) => d.py * scale - oy);
 
-    g.selectAll("text.node-time")
-      .attr("x", (d) => proj(d).x)
-      .attr("y", (d) => proj(d).y);
+    selNodeTime
+      .attr("x", (d) => d.px * scale - ox)
+      .attr("y", (d) => d.py * scale - oy);
 
-    g.selectAll("text.node-label")
-      .attr("x", (d) => proj(d).x + nodeRadius + 3)
-      .attr("y", (d) => proj(d).y);
+    selNodeLabel
+      .attr("x", (d) => d.px * scale - ox + nodeRadius + 3)
+      .attr("y", (d) => d.py * scale - oy);
 
-    g.selectAll("line.edge")
-      .attr("x1", (d) => map.latLngToLayerPoint([d.srcLat, d.srcLon]).x)
-      .attr("y1", (d) => map.latLngToLayerPoint([d.srcLat, d.srcLon]).y)
-      .attr("x2", (d) => map.latLngToLayerPoint([d.tgtLat, d.tgtLon]).x)
-      .attr("y2", (d) => map.latLngToLayerPoint([d.tgtLat, d.tgtLon]).y);
+    selEdges
+      .attr("x1", (d) => d.srcPx * scale - ox)
+      .attr("y1", (d) => d.srcPy * scale - oy)
+      .attr("x2", (d) => d.tgtPx * scale - ox)
+      .attr("y2", (d) => d.tgtPy * scale - oy);
 
-    g.selectAll("text.edge-label")
-      .attr("x", (d) => {
-        const x1 = map.latLngToLayerPoint([d.srcLat, d.srcLon]).x;
-        const x2 = map.latLngToLayerPoint([d.tgtLat, d.tgtLon]).x;
-        return (x1 + x2) / 2;
-      })
-      .attr("y", (d) => {
-        const y1 = map.latLngToLayerPoint([d.srcLat, d.srcLon]).y;
-        const y2 = map.latLngToLayerPoint([d.tgtLat, d.tgtLon]).y;
-        return (y1 + y2) / 2;
-      });
+    selEdgeLabel
+      .attr("x", (d) => (d.srcPx + d.tgtPx) / 2 * scale - ox)
+      .attr("y", (d) => (d.srcPy + d.tgtPy) / 2 * scale - oy);
   }
 
   /* Distinguish click from drag: only fire recalculate if mouse barely moved */
@@ -554,7 +564,7 @@ async function main() {
     g.selectAll("*").remove();
 
     /* Edges - always created, visibility controlled by updateVisibility */
-    g.selectAll("line.edge")
+    selEdges = g.selectAll("line.edge")
       .data(renderEdges, (d) => d.id)
       .join("line")
       .attr("class", "edge")
@@ -564,7 +574,7 @@ async function main() {
       .attr("stroke-dasharray", (d) => d.edgeType === "walk" ? "3,2" : null);
 
     /* Edge labels */
-    g.selectAll("text.edge-label")
+    selEdgeLabel = g.selectAll("text.edge-label")
       .data(renderEdges, (d) => d.id)
       .join("text")
       .attr("class", "edge-label")
@@ -574,7 +584,7 @@ async function main() {
       .text((d) => `${d.weight.toFixed(1)}分`);
 
     /* Nodes - colored circle */
-    g.selectAll("circle.node")
+    selNodes = g.selectAll("circle.node")
       .data(renderNodes, (d) => d.station_g_cd)
       .join("circle")
       .attr("class", "node")
@@ -595,7 +605,7 @@ async function main() {
       .on("contextmenu", onStationContextMenu);
 
     /* Travel time text centered inside the node circle */
-    g.selectAll("text.node-time")
+    selNodeTime = g.selectAll("text.node-time")
       .data(renderNodes, (d) => d.station_g_cd)
       .join("text")
       .attr("class", "node-time")
@@ -620,7 +630,7 @@ async function main() {
       );
 
     /* Station name labels with white outline */
-    g.selectAll("text.node-label")
+    selNodeLabel = g.selectAll("text.node-label")
       .data(renderNodes, (d) => d.station_g_cd)
       .join("text")
       .attr("class", "node-label")
@@ -647,12 +657,12 @@ async function main() {
     const showEdgeLabels = zoom >= 14;
     const nodeRadius = getNodeRadius(zoom);
 
-    g.selectAll("line.edge").attr("display", showDetails ? null : "none");
-    g.selectAll("text.edge-label").attr("display", showEdgeLabels ? null : "none");
-    g.selectAll("text.node-time").attr("display", showDetails ? null : "none")
+    selEdges.attr("display", showDetails ? null : "none");
+    selEdgeLabel.attr("display", showEdgeLabels ? null : "none");
+    selNodeTime.attr("display", showDetails ? null : "none")
       .attr("font-size", `${Math.max(nodeRadius - 2, 7)}px`);
-    g.selectAll("text.node-label").attr("display", showDetails ? null : "none");
-    g.selectAll("circle.node").attr("r", nodeRadius);
+    selNodeLabel.attr("display", showDetails ? null : "none");
+    selNodes.attr("r", nodeRadius);
 
     prevDetailLevel = getDetailLevel(zoom);
   }
