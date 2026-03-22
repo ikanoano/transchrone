@@ -303,8 +303,14 @@ async function main() {
   let renderNodes = []; // { station_g_cd, station_name, px, py, travelTime, ... }
   let renderEdges = []; // { id, srcPx, srcPy, tgtPx, tgtPy, weight, color, ... }
 
-  /* Cached D3 selections (set by rebuildDOM, reused by updatePositions) */
+  /* Cached D3 selections (set by rebuildDOM, reused by updateVisibility) */
   let selNodes, selNodeTime, selNodeLabel, selEdges, selEdgeLabel;
+
+  /* Cached raw DOM arrays + data (set by rebuildDOM, reused by setPositions) */
+  let domNodes, domNodeTime, domNodeLabel, domEdges, domEdgeLabel;
+
+  /* Reference pixel origin when positions were last fully computed */
+  let refOriginX = 0, refOriginY = 0, refScale = 1;
 
   /* Pre-compute CRS projected coordinates at zoom 0 for a lat/lon pair.
      On each frame, layer point = projected * 2^zoom - pixelOrigin. */
@@ -411,36 +417,55 @@ async function main() {
     return 6;
   }
 
-  function updatePositions() {
-    /* Compute layer coordinates from pre-projected zoom-0 coords:
-       layerX = px * scale - origin.x,  layerY = py * scale - origin.y */
+  function setPositions() {
+    /* Compute and set absolute layer coordinates on all elements.
+       Called on zoom change or data change (expensive, but not on pan). */
     const zoom = map.getZoom();
     const scale = Math.pow(2, zoom);
     const origin = map.getPixelOrigin();
     const ox = origin.x, oy = origin.y;
     const nodeRadius = getNodeRadius(zoom);
+    const labelOffsetX = nodeRadius + 3;
 
-    selNodes
-      .attr("cx", (d) => d.px * scale - ox)
-      .attr("cy", (d) => d.py * scale - oy);
+    for (let i = 0, n = renderNodes.length; i < n; i++) {
+      const d = renderNodes[i];
+      const x = d.px * scale - ox;
+      const y = d.py * scale - oy;
+      domNodes[i].setAttribute("cx", x);
+      domNodes[i].setAttribute("cy", y);
+      domNodeTime[i].setAttribute("x", x);
+      domNodeTime[i].setAttribute("y", y);
+      domNodeLabel[i].setAttribute("x", x + labelOffsetX);
+      domNodeLabel[i].setAttribute("y", y);
+    }
 
-    selNodeTime
-      .attr("x", (d) => d.px * scale - ox)
-      .attr("y", (d) => d.py * scale - oy);
+    for (let i = 0, n = renderEdges.length; i < n; i++) {
+      const d = renderEdges[i];
+      const x1 = d.srcPx * scale - ox;
+      const y1 = d.srcPy * scale - oy;
+      const x2 = d.tgtPx * scale - ox;
+      const y2 = d.tgtPy * scale - oy;
+      domEdges[i].setAttribute("x1", x1);
+      domEdges[i].setAttribute("y1", y1);
+      domEdges[i].setAttribute("x2", x2);
+      domEdges[i].setAttribute("y2", y2);
+      domEdgeLabel[i].setAttribute("x", (x1 + x2) / 2);
+      domEdgeLabel[i].setAttribute("y", (y1 + y2) / 2);
+    }
 
-    selNodeLabel
-      .attr("x", (d) => d.px * scale - ox + nodeRadius + 3)
-      .attr("y", (d) => d.py * scale - oy);
+    /* Record reference origin for pan offset */
+    refOriginX = ox;
+    refOriginY = oy;
+    refScale = scale;
+    g.attr("transform", null);
+  }
 
-    selEdges
-      .attr("x1", (d) => d.srcPx * scale - ox)
-      .attr("y1", (d) => d.srcPy * scale - oy)
-      .attr("x2", (d) => d.tgtPx * scale - ox)
-      .attr("y2", (d) => d.tgtPy * scale - oy);
-
-    selEdgeLabel
-      .attr("x", (d) => (d.srcPx + d.tgtPx) / 2 * scale - ox)
-      .attr("y", (d) => (d.srcPy + d.tgtPy) / 2 * scale - oy);
+  function panOffset() {
+    /* On pan (same zoom): apply a single translate to <g> instead of updating every element */
+    const origin = map.getPixelOrigin();
+    const dx = refOriginX - origin.x;
+    const dy = refOriginY - origin.y;
+    g.attr("transform", `translate(${dx},${dy})`);
   }
 
   /* Distinguish click from drag: only fire recalculate if mouse barely moved */
@@ -644,10 +669,17 @@ async function main() {
       .style("pointer-events", "none")
       .text((d) => d.station_name);
 
+    /* Cache raw DOM node arrays for updatePositions */
+    domNodes = selNodes.nodes();
+    domNodeTime = selNodeTime.nodes();
+    domNodeLabel = selNodeLabel.nodes();
+    domEdges = selEdges.nodes();
+    domEdgeLabel = selEdgeLabel.nodes();
+
     /* Apply visibility and positions */
     prevDetailLevel = -1;
     updateVisibility();
-    updatePositions();
+    setPositions();
   }
 
   function updateVisibility() {
@@ -688,14 +720,21 @@ async function main() {
     }, 50);
   }
 
-  /* On map view change: update visibility if detail level changed, then update positions */
+  /* On map view change:
+     - zoom changed: recalculate all positions + visibility (expensive but infrequent)
+     - pan only: apply single translate to <g> (O(1)) */
   map.on("moveend", () => {
     if (renderNodes.length === 0) return;
-    const newLevel = getDetailLevel(map.getZoom());
-    if (newLevel !== prevDetailLevel) {
-      updateVisibility();
+    const scale = Math.pow(2, map.getZoom());
+    if (scale !== refScale) {
+      const newLevel = getDetailLevel(map.getZoom());
+      if (newLevel !== prevDetailLevel) {
+        updateVisibility();
+      }
+      setPositions();
+    } else {
+      panOffset();
     }
-    updatePositions();
   });
 
   /* Search UI */
