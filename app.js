@@ -301,8 +301,7 @@ async function main() {
 
   /* Pre-extract plain arrays for rendering (computed once, reused on every pan/zoom) */
   let renderNodes = []; // { station_g_cd, station_name, px, py, travelTime, ... }
-  let renderEdges = []; // { id, srcPx, srcPy, tgtPx, tgtPy, weight, color, ... }
-  let renderEdgeGroups = []; // { key, color, edgeType, edges[] } - edges grouped by color+edgeType
+  let renderEdgeGroups = []; // { key, color, edgeType, segments: Float64Array }
 
   /* Cached D3 selections (set by rebuildDOM, reused by updateVisibility) */
   let selNodeGroups, selEdgePaths;
@@ -375,10 +374,10 @@ async function main() {
       });
     });
 
-    /* Build plain edge array (join+walk, skip transfer). Walk edges first so rail draws on top.
-       Use group average coordinates so edges connect to the merged node position. */
-    const walkEdges = [];
-    const joinEdges = [];
+    /* Build edge groups directly: one group per line_cd (join) or color (walk).
+       Each group accumulates segment coordinates as a flat array.
+       Walk groups are placed first so rail draws on top. */
+    const edgeGroupMap = new Map();
     cy.edges().forEach((edge) => {
       const d = edge.data();
       if (d.edgeType === "transfer") return;
@@ -389,33 +388,24 @@ async function main() {
       const tgtCoords = groupCoords.get(tgt.station_g_cd);
       const srcProj = projectToZoom0(srcCoords.lat, srcCoords.lon);
       const tgtProj = projectToZoom0(tgtCoords.lat, tgtCoords.lon);
-      const entry = {
-        id: d.id,
-        srcPx: srcProj.px,
-        srcPy: srcProj.py,
-        tgtPx: tgtProj.px,
-        tgtPy: tgtProj.py,
-        weight: d.weight,
-        color: d.color,
-        edgeType: d.edgeType,
-      };
-      if (d.edgeType === "walk") walkEdges.push(entry);
-      else joinEdges.push(entry);
-    });
-    renderEdges = [...walkEdges, ...joinEdges];
 
-    /* Group edges by color + edgeType for batched <path> rendering */
-    const edgeGroupMap = new Map();
-    for (const e of renderEdges) {
-      const key = `${e.edgeType}_${e.color}`;
+      const key = d.edgeType === "walk" ? `walk_${d.color}` : `join_${d.line_cd}`;
       let grp = edgeGroupMap.get(key);
       if (!grp) {
-        grp = { key, color: e.color, edgeType: e.edgeType, edges: [] };
+        grp = { key, color: d.color, edgeType: d.edgeType, segments: [] };
         edgeGroupMap.set(key, grp);
       }
-      grp.edges.push(e);
+      grp.segments.push(srcProj.px, srcProj.py, tgtProj.px, tgtProj.py);
+    });
+    /* Walk groups first, then join groups */
+    const walkGroups = [];
+    const joinGroups = [];
+    for (const grp of edgeGroupMap.values()) {
+      grp.segments = Float64Array.from(grp.segments);
+      if (grp.edgeType === "walk") walkGroups.push(grp);
+      else joinGroups.push(grp);
     }
-    renderEdgeGroups = Array.from(edgeGroupMap.values());
+    renderEdgeGroups = [...walkGroups, ...joinGroups];
 
     /* Free the temporary Cytoscape instance */
     cy.destroy();
@@ -451,14 +441,12 @@ async function main() {
     /* Update label offset (depends on zoom-level node radius) */
     g.selectAll("text.node-label").attr("x", labelOffsetX);
 
-    /* Edge paths: one d attribute per color group */
+    /* Edge paths: one d attribute per group */
     for (let i = 0, n = renderEdgeGroups.length; i < n; i++) {
-      const grp = renderEdgeGroups[i];
-      const edges = grp.edges;
+      const segs = renderEdgeGroups[i].segments;
       let d = "";
-      for (let j = 0, m = edges.length; j < m; j++) {
-        const e = edges[j];
-        d += `M${e.srcPx * scale - ox},${e.srcPy * scale - oy}L${e.tgtPx * scale - ox},${e.tgtPy * scale - oy}`;
+      for (let j = 0, m = segs.length; j < m; j += 4) {
+        d += `M${segs[j] * scale - ox},${segs[j + 1] * scale - oy}L${segs[j + 2] * scale - ox},${segs[j + 3] * scale - oy}`;
       }
       domEdgePaths[i].setAttribute("d", d);
     }
@@ -711,7 +699,7 @@ async function main() {
       console.log("[transchrone] running Dijkstra for station_g_cd:", station_g_cd);
       runDijkstra(station_g_cd);
       rebuildDOM();
-      console.log("[transchrone] rebuildDOM done, nodes:", renderNodes.length, "edges:", renderEdges.length);
+      console.log("[transchrone] rebuildDOM done, nodes:", renderNodes.length, "edgeGroups:", renderEdgeGroups.length);
       document.getElementById("origin-label").textContent = `始点: ${station_name || station_g_cd}`;
       loading.classList.remove("active");
     }, 50);
