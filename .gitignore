@@ -1,4 +1,5 @@
 *.swp
+.*
 ekidata/*.csv
 ekidata/manifest.json
 spec.txt

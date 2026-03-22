@@ -2,10 +2,10 @@
 # Generate ekidata/manifest.json listing CSV files by category
 cd "$(dirname "$0")/ekidata"
 
-station=$(ls station*.csv 2>/dev/null | head -1)
-join=$(ls join*.csv 2>/dev/null | head -1)
-line=$(ls line*.csv 2>/dev/null | head -1)
-company=$(ls company*.csv 2>/dev/null | head -1)
+station=$(ls station*.csv 2>/dev/null | sort -r | head -1)
+join=$(ls join*.csv 2>/dev/null | sort -r | head -1)
+line=$(ls line*.csv 2>/dev/null | sort -r | head -1)
+company=$(ls company*.csv 2>/dev/null | sort -r | head -1)
 
 cat > manifest.json <<EOF
 {
