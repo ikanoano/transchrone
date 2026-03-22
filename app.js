@@ -700,20 +700,10 @@ async function main() {
   }
 
   function updateVisibility() {
-    /* Show/hide elements and adjust sizes based on zoom level without touching DOM structure */
-    const zoom = map.getZoom();
-    const showDetails = zoom >= 12;
-    const showWalkLabels = zoom >= 14;
-    const nodeRadius = getNodeRadius(zoom);
-
-    selEdgePaths.attr("display", showDetails ? null : "none");
-    selWalkLabels.attr("display", showWalkLabels ? null : "none");
-    g.selectAll("text.node-time").attr("display", showDetails ? null : "none")
-      .attr("font-size", `${Math.max(nodeRadius - 2, 7)}px`);
-    g.selectAll("text.node-label").attr("display", showDetails ? null : "none");
-    g.selectAll("circle.node").attr("r", nodeRadius);
-
-    prevDetailLevel = getDetailLevel(zoom);
+    /* Switch CSS class on <g> to control visibility and sizing */
+    const level = getDetailLevel(map.getZoom());
+    g.attr("class", `leaflet-zoom-hide zoom-${level}`);
+    prevDetailLevel = level;
   }
 
   function getDetailLevel(zoom) {
