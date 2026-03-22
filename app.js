@@ -395,107 +395,97 @@ async function main() {
       });
   }
 
+  /* Distinguish click from drag: only fire recalculate if mouse barely moved */
+  let pointerDownPos = null;
+  const CLICK_THRESHOLD = 5; // px
+
+  function onStationMouseDown(event) {
+    pointerDownPos = { x: event.clientX, y: event.clientY };
+  }
+
+  function onStationClick(event, d) {
+    if (pointerDownPos) {
+      const dx = event.clientX - pointerDownPos.x;
+      const dy = event.clientY - pointerDownPos.y;
+      if (dx * dx + dy * dy > CLICK_THRESHOLD * CLICK_THRESHOLD) {
+        console.log("[transchrone] click suppressed (drag detected)");
+        pointerDownPos = null;
+        return;
+      }
+    }
+    pointerDownPos = null;
+    console.log("[transchrone] station clicked:", d.station_name, "station_g_cd:", d.station_g_cd);
+    event.stopPropagation();
+    event.preventDefault();
+    recalculate(d.station_g_cd, d.station_name);
+  }
+
+  /* Tooltip on hover */
+  const tooltip = document.getElementById("tooltip");
+
+  function buildTooltipHTML(d) {
+    const members = stationGroupMembers.get(d.station_g_cd) || [];
+    const lines = [];
+    const seenLines = new Set();
+    for (const station_cd of members) {
+      const st = stations.get(station_cd);
+      if (!st || seenLines.has(st.line_cd)) continue;
+      seenLines.add(st.line_cd);
+      const color = lineColorMap.get(st.line_cd) || lineColorFromCd(st.line_cd);
+      const name = lineNameMap.get(st.line_cd) || `路線${st.line_cd}`;
+      lines.push(`<div class="line-entry"><span class="line-dot" style="background:${color}"></span>${name}</div>`);
+    }
+    const timeStr = d.travelTime !== undefined && isFinite(d.travelTime)
+      ? `${Math.round(d.travelTime)}分`
+      : "到達不可";
+    return `<strong>${d.station_name}</strong> (${timeStr})<br>${lines.join("")}`;
+  }
+
+  function onStationMouseOver(event, d) {
+    tooltip.innerHTML = buildTooltipHTML(d);
+    tooltip.style.display = "block";
+    tooltip.style.left = `${event.clientX + 12}px`;
+    tooltip.style.top = `${event.clientY + 12}px`;
+  }
+
+  function onStationMouseMove(event) {
+    tooltip.style.left = `${event.clientX + 12}px`;
+    tooltip.style.top = `${event.clientY + 12}px`;
+  }
+
+  function onStationMouseOut() {
+    tooltip.style.display = "none";
+  }
+
   function rebuildDOM() {
-    /* Rebuild SVG elements when data changes or detail level changes */
+    /* Rebuild all SVG elements (called only when data changes after recalculate) */
     g.selectAll("*").remove();
 
-    const zoom = map.getZoom();
-    const showDetails = zoom >= 12;
-    const showEdgeLabels = zoom >= 14;
-    const nodeRadius = getNodeRadius(zoom);
-    const showTimeInNode = zoom >= 12;
+    /* Edges - always created, visibility controlled by updateVisibility */
+    g.selectAll("line.edge")
+      .data(renderEdges, (d) => d.id)
+      .join("line")
+      .attr("class", "edge")
+      .attr("stroke", (d) => d.color)
+      .attr("stroke-width", 3)
+      .attr("stroke-opacity", 0.85)
+      .attr("stroke-dasharray", (d) => d.edgeType === "walk" ? "6,4" : null);
 
-    /* Distinguish click from drag: only fire recalculate if mouse barely moved */
-    let pointerDownPos = null;
-    const CLICK_THRESHOLD = 5; // px
-
-    function onStationMouseDown(event) {
-      pointerDownPos = { x: event.clientX, y: event.clientY };
-    }
-
-    function onStationClick(event, d) {
-      if (pointerDownPos) {
-        const dx = event.clientX - pointerDownPos.x;
-        const dy = event.clientY - pointerDownPos.y;
-        if (dx * dx + dy * dy > CLICK_THRESHOLD * CLICK_THRESHOLD) {
-          console.log("[transchrone] click suppressed (drag detected)");
-          pointerDownPos = null;
-          return;
-        }
-      }
-      pointerDownPos = null;
-      console.log("[transchrone] station clicked:", d.station_name, "station_g_cd:", d.station_g_cd);
-      event.stopPropagation();
-      event.preventDefault();
-      recalculate(d.station_g_cd, d.station_name);
-    }
-
-    /* Tooltip on hover */
-    const tooltip = document.getElementById("tooltip");
-
-    function buildTooltipHTML(d) {
-      const members = stationGroupMembers.get(d.station_g_cd) || [];
-      const lines = [];
-      const seenLines = new Set();
-      for (const station_cd of members) {
-        const st = stations.get(station_cd);
-        if (!st || seenLines.has(st.line_cd)) continue;
-        seenLines.add(st.line_cd);
-        const color = lineColorMap.get(st.line_cd) || lineColorFromCd(st.line_cd);
-        const name = lineNameMap.get(st.line_cd) || `路線${st.line_cd}`;
-        lines.push(`<div class="line-entry"><span class="line-dot" style="background:${color}"></span>${name}</div>`);
-      }
-      const timeStr = d.travelTime !== undefined && isFinite(d.travelTime)
-        ? `${Math.round(d.travelTime)}分`
-        : "到達不可";
-      return `<strong>${d.station_name}</strong> (${timeStr})<br>${lines.join("")}`;
-    }
-
-    function onStationMouseOver(event, d) {
-      tooltip.innerHTML = buildTooltipHTML(d);
-      tooltip.style.display = "block";
-      tooltip.style.left = `${event.clientX + 12}px`;
-      tooltip.style.top = `${event.clientY + 12}px`;
-    }
-
-    function onStationMouseMove(event) {
-      tooltip.style.left = `${event.clientX + 12}px`;
-      tooltip.style.top = `${event.clientY + 12}px`;
-    }
-
-    function onStationMouseOut() {
-      tooltip.style.display = "none";
-    }
-
-    /* Edges */
-    if (showDetails) {
-      g.selectAll("line.edge")
-        .data(renderEdges, (d) => d.id)
-        .join("line")
-        .attr("class", "edge")
-        .attr("stroke", (d) => d.color)
-        .attr("stroke-width", 3)
-        .attr("stroke-opacity", 0.85)
-        .attr("stroke-dasharray", (d) => d.edgeType === "walk" ? "6,4" : null);
-
-      if (showEdgeLabels) {
-        g.selectAll("text.edge-label")
-          .data(renderEdges, (d) => d.id)
-          .join("text")
-          .attr("class", "edge-label")
-          .attr("text-anchor", "middle")
-          .attr("font-size", "9px")
-          .attr("fill", "#555")
-          .text((d) => `${d.weight.toFixed(1)}分`);
-      }
-    }
+    /* Edge labels */
+    g.selectAll("text.edge-label")
+      .data(renderEdges, (d) => d.id)
+      .join("text")
+      .attr("class", "edge-label")
+      .attr("text-anchor", "middle")
+      .attr("font-size", "9px")
+      .attr("fill", "#555")
+      .text((d) => `${d.weight.toFixed(1)}分`);
 
     /* Nodes - colored circle */
     g.selectAll("circle.node")
       .data(renderNodes, (d) => d.station_g_cd)
       .join("circle")
       .attr("class", "node")
-      .attr("r", nodeRadius)
       .attr("fill", (d) =>
         d.travelTime !== undefined && isFinite(d.travelTime)
           ? timeToColor(d.travelTime)
@@ -512,52 +502,66 @@ async function main() {
       .on("mouseout", onStationMouseOut);
 
     /* Travel time text centered inside the node circle */
-    if (showTimeInNode) {
-      g.selectAll("text.node-time")
-        .data(renderNodes, (d) => d.station_g_cd)
-        .join("text")
-        .attr("class", "node-time")
-        .attr("text-anchor", "middle")
-        .attr("dominant-baseline", "central")
-        .attr("font-size", `${Math.max(nodeRadius - 2, 7)}px`)
-        .attr("font-weight", "bold")
-        .attr("fill", "#000")
-        .attr("stroke", "#fff")
-        .attr("stroke-width", 2.5)
-        .attr("paint-order", "stroke")
-        .style("cursor", "pointer")
-        .style("pointer-events", "auto")
-        .on("mousedown", onStationMouseDown)
-        .on("click", onStationClick)
-        .on("mouseover", onStationMouseOver)
-        .on("mousemove", onStationMouseMove)
-        .on("mouseout", onStationMouseOut)
-        .text((d) =>
-          d.travelTime !== undefined && isFinite(d.travelTime)
-            ? Math.round(d.travelTime)
-            : ""
-        );
-    }
+    g.selectAll("text.node-time")
+      .data(renderNodes, (d) => d.station_g_cd)
+      .join("text")
+      .attr("class", "node-time")
+      .attr("text-anchor", "middle")
+      .attr("dominant-baseline", "central")
+      .attr("font-weight", "bold")
+      .attr("fill", "#000")
+      .attr("stroke", "#fff")
+      .attr("stroke-width", 2.5)
+      .attr("paint-order", "stroke")
+      .style("cursor", "pointer")
+      .style("pointer-events", "auto")
+      .on("mousedown", onStationMouseDown)
+      .on("click", onStationClick)
+      .on("mouseover", onStationMouseOver)
+      .on("mousemove", onStationMouseMove)
+      .on("mouseout", onStationMouseOut)
+      .text((d) =>
+        d.travelTime !== undefined && isFinite(d.travelTime)
+          ? Math.round(d.travelTime)
+          : ""
+      );
 
     /* Station name labels with white outline */
-    if (showDetails) {
-      g.selectAll("text.node-label")
-        .data(renderNodes, (d) => d.station_g_cd)
-        .join("text")
-        .attr("class", "node-label")
-        .attr("font-size", "12px")
-        .attr("font-weight", "bold")
-        .attr("fill", "#000")
-        .attr("stroke", "#fff")
-        .attr("stroke-width", 3)
-        .attr("paint-order", "stroke")
-        .attr("dominant-baseline", "central")
-        .style("pointer-events", "none")
-        .text((d) => d.station_name);
-    }
+    g.selectAll("text.node-label")
+      .data(renderNodes, (d) => d.station_g_cd)
+      .join("text")
+      .attr("class", "node-label")
+      .attr("font-size", "12px")
+      .attr("font-weight", "bold")
+      .attr("fill", "#000")
+      .attr("stroke", "#fff")
+      .attr("stroke-width", 3)
+      .attr("paint-order", "stroke")
+      .attr("dominant-baseline", "central")
+      .style("pointer-events", "none")
+      .text((d) => d.station_name);
 
-    /* Set positions after DOM is built */
+    /* Apply visibility and positions */
+    prevDetailLevel = -1;
+    updateVisibility();
     updatePositions();
+  }
+
+  function updateVisibility() {
+    /* Show/hide elements and adjust sizes based on zoom level without touching DOM structure */
+    const zoom = map.getZoom();
+    const showDetails = zoom >= 12;
+    const showEdgeLabels = zoom >= 14;
+    const nodeRadius = getNodeRadius(zoom);
+
+    g.selectAll("line.edge").attr("display", showDetails ? null : "none");
+    g.selectAll("text.edge-label").attr("display", showEdgeLabels ? null : "none");
+    g.selectAll("text.node-time").attr("display", showDetails ? null : "none")
+      .attr("font-size", `${Math.max(nodeRadius - 2, 7)}px`);
+    g.selectAll("text.node-label").attr("display", showDetails ? null : "none");
+    g.selectAll("circle.node").attr("r", nodeRadius);
+
+    prevDetailLevel = getDetailLevel(zoom);
   }
 
   function getDetailLevel(zoom) {
@@ -574,7 +578,6 @@ async function main() {
     setTimeout(() => {
       console.log("[transchrone] running Dijkstra for station_g_cd:", station_g_cd);
       runDijkstra(station_g_cd);
-      prevDetailLevel = -1; // force DOM rebuild
       rebuildDOM();
       console.log("[transchrone] rebuildDOM done, nodes:", renderNodes.length, "edges:", renderEdges.length);
       document.getElementById("origin-label").textContent = `始点: ${station_name || station_g_cd}`;
@@ -582,16 +585,14 @@ async function main() {
     }, 50);
   }
 
-  /* On map view change: rebuild DOM only if detail level changed, otherwise just update positions */
+  /* On map view change: update visibility if detail level changed, then update positions */
   map.on("moveend", () => {
     if (renderNodes.length === 0) return;
     const newLevel = getDetailLevel(map.getZoom());
     if (newLevel !== prevDetailLevel) {
-      prevDetailLevel = newLevel;
-      rebuildDOM();
-    } else {
-      updatePositions();
+      updateVisibility();
     }
+    updatePositions();
   });
 
   /* Search UI */
