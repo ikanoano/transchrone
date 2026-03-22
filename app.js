@@ -3,8 +3,8 @@
 const TRANSFER_TIME = 5;
 const SPEED_M_PER_MIN = 800;
 const DISTANCE_FACTOR = 1.05;
-const WALK_SPEED_M_PER_MIN = 80;
-const WALK_DISTANCE_THRESHOLD = 800; // meters
+const WALK_SPEED_M_PER_MIN = 60;
+const WALK_DISTANCE_THRESHOLD = 600; // meters
 const WALK_GRID_SIZE = 0.01; // degrees (~1km)
 const INITIAL_STATION_G_CD = 1130101; // Tokyo station
 
@@ -189,6 +189,17 @@ async function main() {
     }
   }
 
+  /* Build set of station_g_cd pairs already connected by rail (join edges) */
+  const railConnectedGroups = new Set();
+  for (const row of joinRows) {
+    const st1 = stations.get(Number(row.station_cd1));
+    const st2 = stations.get(Number(row.station_cd2));
+    if (!st1 || !st2) continue;
+    const g1 = st1.station_g_cd, g2 = st2.station_g_cd;
+    if (g1 === g2) continue;
+    railConnectedGroups.add(g1 < g2 ? `${g1}_${g2}` : `${g2}_${g1}`);
+  }
+
   /* Add walk edges between nearby stations with different station_g_cd */
   const grid = new Map(); // "gridRow,gridCol" -> [station_cd, ...]
   for (const [station_cd, st] of stations) {
@@ -220,6 +231,7 @@ async function main() {
           ? `${st1.station_g_cd}_${st2.station_g_cd}`
           : `${st2.station_g_cd}_${st1.station_g_cd}`;
         if (walkEdgeSet.has(pairKey)) continue; // one walk edge per station group pair
+        if (railConnectedGroups.has(pairKey)) continue; // already connected by rail
         const dist = haversine(st1.lat, st1.lon, st2.lat, st2.lon);
         if (dist > WALK_DISTANCE_THRESHOLD) continue;
         walkEdgeSet.add(pairKey);
@@ -325,15 +337,16 @@ async function main() {
       });
     });
 
-    /* Build plain edge array (join edges only) */
-    renderEdges = [];
+    /* Build plain edge array (join+walk, skip transfer). Walk edges first so rail draws on top */
+    const walkEdges = [];
+    const joinEdges = [];
     cy.edges().forEach((edge) => {
       const d = edge.data();
       if (d.edgeType === "transfer") return;
       const src = cy.getElementById(d.source).data();
       const tgt = cy.getElementById(d.target).data();
       if (!src || !tgt) return;
-      renderEdges.push({
+      const entry = {
         id: d.id,
         srcLat: src.lat,
         srcLon: src.lon,
@@ -342,8 +355,11 @@ async function main() {
         weight: d.weight,
         color: d.color,
         edgeType: d.edgeType,
-      });
+      };
+      if (d.edgeType === "walk") walkEdges.push(entry);
+      else joinEdges.push(entry);
     });
+    renderEdges = [...walkEdges, ...joinEdges];
 
     /* Free the temporary Cytoscape instance */
     cy.destroy();
@@ -467,9 +483,9 @@ async function main() {
       .join("line")
       .attr("class", "edge")
       .attr("stroke", (d) => d.color)
-      .attr("stroke-width", 3)
-      .attr("stroke-opacity", 0.85)
-      .attr("stroke-dasharray", (d) => d.edgeType === "walk" ? "6,4" : null);
+      .attr("stroke-width", (d) => d.edgeType === "walk" ? 0.75 : 3)
+      .attr("stroke-opacity", (d) => d.edgeType === "walk" ? 0.5 : 0.85)
+      .attr("stroke-dasharray", (d) => d.edgeType === "walk" ? "3,2" : null);
 
     /* Edge labels */
     g.selectAll("text.edge-label")
