@@ -113,17 +113,47 @@ async function main() {
     stationGroupMembers.get(station_g_cd).push(station_cd);
   }
 
-  /* Count distinct line_cd per station_g_cd */
-  const groupLineCount = new Map(); // station_g_cd -> number of distinct lines
+  /* Collect distinct line_cd sets per station_g_cd */
+  const groupLineSets = new Map(); // station_g_cd -> Set<line_cd>
   for (const [, st] of stations) {
-    if (!groupLineCount.has(st.station_g_cd)) {
-      groupLineCount.set(st.station_g_cd, new Set());
+    if (!groupLineSets.has(st.station_g_cd)) {
+      groupLineSets.set(st.station_g_cd, new Set());
     }
-    groupLineCount.get(st.station_g_cd).add(st.line_cd);
+    groupLineSets.get(st.station_g_cd).add(st.line_cd);
   }
-  /* Convert sets to counts */
-  for (const [g_cd, lineSet] of groupLineCount) {
-    groupLineCount.set(g_cd, lineSet.size);
+
+  /* Build per-line adjacency at station_g_cd level for parallel line detection */
+  const lineGroupNeighbors = new Map(); // line_cd -> Map<station_g_cd, Set<station_g_cd>>
+  for (const row of joinRows) {
+    const station_cd1 = Number(row.station_cd1);
+    const station_cd2 = Number(row.station_cd2);
+    const line_cd = Number(row.line_cd);
+    const st1 = stations.get(station_cd1);
+    const st2 = stations.get(station_cd2);
+    if (!st1 || !st2) continue;
+    const g1 = st1.station_g_cd, g2 = st2.station_g_cd;
+    if (g1 === g2) continue;
+    if (!lineGroupNeighbors.has(line_cd)) lineGroupNeighbors.set(line_cd, new Map());
+    const lineMap = lineGroupNeighbors.get(line_cd);
+    if (!lineMap.has(g1)) lineMap.set(g1, new Set());
+    if (!lineMap.has(g2)) lineMap.set(g2, new Set());
+    lineMap.get(g1).add(g2);
+    lineMap.get(g2).add(g1);
+  }
+
+  /* Deduplicated line count: parallel lines (same neighbor signature) count as one */
+  const groupLineCount = new Map(); // station_g_cd -> number
+  for (const [g_cd, lineSet] of groupLineSets) {
+    const signatures = new Set();
+    for (const line_cd of lineSet) {
+      const lineMap = lineGroupNeighbors.get(line_cd);
+      const neighbors = lineMap ? lineMap.get(g_cd) : null;
+      const sig = neighbors && neighbors.size > 0
+        ? [...neighbors].sort((a, b) => a - b).join(",")
+        : `isolated_${line_cd}`;
+      signatures.add(sig);
+    }
+    groupLineCount.set(g_cd, signatures.size);
   }
 
   /* Compute average coordinates per station_g_cd */
