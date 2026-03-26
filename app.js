@@ -432,6 +432,31 @@ async function main() {
       });
     });
 
+    /* Pre-compute parallel edge offsets: group join edges by station_g_cd pair,
+       sort by line_cd so each line gets a consistent side across segments. */
+    const pairLines = new Map(); // "g1_g2" -> Set<line_cd>
+    cy.edges().forEach((edge) => {
+      const d = edge.data();
+      if (d.edgeType !== "join") return;
+      const src = cy.getElementById(d.source).data();
+      const tgt = cy.getElementById(d.target).data();
+      if (!src || !tgt) return;
+      const g1 = Math.min(src.station_g_cd, tgt.station_g_cd);
+      const g2 = Math.max(src.station_g_cd, tgt.station_g_cd);
+      const pk = `${g1}_${g2}`;
+      if (!pairLines.has(pk)) pairLines.set(pk, new Set());
+      pairLines.get(pk).add(d.line_cd);
+    });
+    const edgeOffsetMap = new Map(); // "g1_g2_line_cd" -> { index, total }
+    for (const [pk, lineSet] of pairLines) {
+      const sorted = [...lineSet].sort((a, b) => a - b);
+      const n = sorted.length;
+      for (let i = 0; i < n; i++) {
+        edgeOffsetMap.set(`${pk}_${sorted[i]}`, { index: i, total: n });
+      }
+    }
+    const EDGE_OFFSET = 1.75 / Math.pow(2, 12); // ~1.75px spacing at zoom 12
+
     /* Build edge groups directly: one group per line_cd (join) or color (walk).
        Each group accumulates segment coordinates as a flat array.
        Walk groups are placed first so rail draws on top. */
@@ -445,8 +470,29 @@ async function main() {
       if (!src || !tgt) return;
       const srcCoords = groupCoords.get(src.station_g_cd);
       const tgtCoords = groupCoords.get(tgt.station_g_cd);
-      const srcProj = projectToZoom0(srcCoords.lat, srcCoords.lon);
-      const tgtProj = projectToZoom0(tgtCoords.lat, tgtCoords.lon);
+      let srcPx = projectToZoom0(srcCoords.lat, srcCoords.lon);
+      let tgtPx = projectToZoom0(tgtCoords.lat, tgtCoords.lon);
+
+      /* Offset parallel join edges perpendicular to the segment direction */
+      if (d.edgeType === "join") {
+        const g1 = Math.min(src.station_g_cd, tgt.station_g_cd);
+        const g2 = Math.max(src.station_g_cd, tgt.station_g_cd);
+        const info = edgeOffsetMap.get(`${g1}_${g2}_${d.line_cd}`);
+        if (info && info.total > 1) {
+          const dx = tgtPx.px - srcPx.px;
+          const dy = tgtPx.py - srcPx.py;
+          const len = Math.sqrt(dx * dx + dy * dy);
+          if (len > 0) {
+            /* Canonical normal: always points north (negative y), or east if horizontal */
+            let nx = -dy / len;
+            let ny = dx / len;
+            if (ny > 0 || (ny === 0 && nx < 0)) { nx = -nx; ny = -ny; }
+            const off = (info.index - (info.total - 1) / 2) * EDGE_OFFSET;
+            srcPx = { px: srcPx.px + nx * off, py: srcPx.py + ny * off };
+            tgtPx = { px: tgtPx.px + nx * off, py: tgtPx.py + ny * off };
+          }
+        }
+      }
 
       const key = d.edgeType === "walk" ? `walk_${d.color}` : `join_${d.line_cd}`;
       let grp = edgeGroupMap.get(key);
@@ -454,12 +500,12 @@ async function main() {
         grp = { key, color: d.color, edgeType: d.edgeType, segments: [] };
         edgeGroupMap.set(key, grp);
       }
-      grp.segments.push(srcProj.px, srcProj.py, tgtProj.px, tgtProj.py);
+      grp.segments.push(srcPx.px, srcPx.py, tgtPx.px, tgtPx.py);
 
       if (d.edgeType === "walk") {
         walkLabels.push({
-          srcPx: srcProj.px, srcPy: srcProj.py,
-          tgtPx: tgtProj.px, tgtPy: tgtProj.py,
+          srcPx: srcPx.px, srcPy: srcPx.py,
+          tgtPx: tgtPx.px, tgtPy: tgtPx.py,
           weight: d.weight,
         });
       }
@@ -484,9 +530,9 @@ async function main() {
   let prevDetailLevel = -1; // track zoom detail level to avoid unnecessary DOM rebuilds
 
   function getBaseRadius(zoom) {
-    if (zoom >= 14) return 14;
-    if (zoom >= 12) return 10;
-    return 6;
+    if (zoom >= 14) return 11;
+    if (zoom >= 12) return 8;
+    return 5;
   }
 
 
