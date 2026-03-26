@@ -361,10 +361,10 @@ async function main() {
   let renderWalkLabels = []; // { srcPx, srcPy, tgtPx, tgtPy, weight } for walk edge labels
 
   /* Cached D3 selections (set by rebuildDOM, reused by updateVisibility) */
-  let selNodeGroups, selEdgePaths, selWalkLabels;
+  let selNodeGroups, selEdgeOutlines, selEdgePaths, selWalkLabels;
 
   /* Cached raw DOM arrays + data (set by rebuildDOM, reused by setPositions) */
-  let domNodeGroups, domNodeCircles, domNodeLabels, domNodeTimes, domEdgePaths, domWalkLabels;
+  let domNodeGroups, domNodeCircles, domNodeLabels, domNodeTimes, domEdgeOutlines, domEdgePaths, domWalkLabels;
 
   /* Reference pixel origin when positions were last fully computed */
   let refOriginX = 0, refOriginY = 0, refScale = 1;
@@ -455,11 +455,12 @@ async function main() {
         edgeOffsetMap.set(`${pk}_${sorted[i]}`, { index: i, total: n });
       }
     }
-    const EDGE_OFFSET = 1.75 / Math.pow(2, 12); // ~1.75px spacing at zoom 12
+    const EDGE_OFFSET_PX = 4.5; // screen pixel spacing between parallel edges
 
     /* Build edge groups directly: one group per line_cd (join) or color (walk).
        Each group accumulates segment coordinates as a flat array.
-       Walk groups are placed first so rail draws on top. */
+       Parallel edge offsets are stored separately and applied at render time
+       so the spacing stays constant in screen pixels regardless of zoom. */
     const edgeGroupMap = new Map();
     const walkLabels = [];
     cy.edges().forEach((edge) => {
@@ -470,10 +471,11 @@ async function main() {
       if (!src || !tgt) return;
       const srcCoords = groupCoords.get(src.station_g_cd);
       const tgtCoords = groupCoords.get(tgt.station_g_cd);
-      let srcPx = projectToZoom0(srcCoords.lat, srcCoords.lon);
-      let tgtPx = projectToZoom0(tgtCoords.lat, tgtCoords.lon);
+      const srcPx = projectToZoom0(srcCoords.lat, srcCoords.lon);
+      const tgtPx = projectToZoom0(tgtCoords.lat, tgtCoords.lon);
 
-      /* Offset parallel join edges perpendicular to the segment direction */
+      /* Compute per-segment offset for parallel join edges */
+      let offNx = 0, offNy = 0, offPx = 0;
       if (d.edgeType === "join") {
         const g1 = Math.min(src.station_g_cd, tgt.station_g_cd);
         const g2 = Math.max(src.station_g_cd, tgt.station_g_cd);
@@ -483,13 +485,10 @@ async function main() {
           const dy = tgtPx.py - srcPx.py;
           const len = Math.sqrt(dx * dx + dy * dy);
           if (len > 0) {
-            /* Canonical normal: always points north (negative y), or east if horizontal */
-            let nx = -dy / len;
-            let ny = dx / len;
-            if (ny > 0 || (ny === 0 && nx < 0)) { nx = -nx; ny = -ny; }
-            const off = (info.index - (info.total - 1) / 2) * EDGE_OFFSET;
-            srcPx = { px: srcPx.px + nx * off, py: srcPx.py + ny * off };
-            tgtPx = { px: tgtPx.px + nx * off, py: tgtPx.py + ny * off };
+            offNx = -dy / len;
+            offNy = dx / len;
+            if (offNy > 0 || (offNy === 0 && offNx < 0)) { offNx = -offNx; offNy = -offNy; }
+            offPx = (info.index - (info.total - 1) / 2) * EDGE_OFFSET_PX;
           }
         }
       }
@@ -497,10 +496,11 @@ async function main() {
       const key = d.edgeType === "walk" ? `walk_${d.color}` : `join_${d.line_cd}`;
       let grp = edgeGroupMap.get(key);
       if (!grp) {
-        grp = { key, color: d.color, edgeType: d.edgeType, segments: [] };
+        grp = { key, color: d.color, edgeType: d.edgeType, segments: [], offsets: [] };
         edgeGroupMap.set(key, grp);
       }
       grp.segments.push(srcPx.px, srcPx.py, tgtPx.px, tgtPx.py);
+      grp.offsets.push(offNx, offNy, offPx);
 
       if (d.edgeType === "walk") {
         walkLabels.push({
@@ -516,6 +516,7 @@ async function main() {
     const joinGroups = [];
     for (const grp of edgeGroupMap.values()) {
       grp.segments = Float64Array.from(grp.segments);
+      grp.offsets = Float64Array.from(grp.offsets);
       if (grp.edgeType === "walk") walkGroups.push(grp);
       else joinGroups.push(grp);
     }
@@ -561,14 +562,22 @@ async function main() {
 
     cullLabels(scale, ox, oy);
 
-    /* Edge paths: one d attribute per group */
+    /* Edge paths: one d attribute per group.
+       Parallel edge offsets are applied here in screen pixels so spacing
+       stays constant regardless of zoom level. */
+    let outlineIdx = 0;
     for (let i = 0, n = renderEdgeGroups.length; i < n; i++) {
       const segs = renderEdgeGroups[i].segments;
+      const offs = renderEdgeGroups[i].offsets;
       let d = "";
-      for (let j = 0, m = segs.length; j < m; j += 4) {
-        d += `M${segs[j] * scale - ox},${segs[j + 1] * scale - oy}L${segs[j + 2] * scale - ox},${segs[j + 3] * scale - oy}`;
+      for (let j = 0, oj = 0, m = segs.length; j < m; j += 4, oj += 3) {
+        const onx = offs[oj], ony = offs[oj + 1], opx = offs[oj + 2];
+        d += `M${segs[j] * scale - ox + onx * opx},${segs[j + 1] * scale - oy + ony * opx}L${segs[j + 2] * scale - ox + onx * opx},${segs[j + 3] * scale - oy + ony * opx}`;
       }
       domEdgePaths[i].setAttribute("d", d);
+      if (renderEdgeGroups[i].edgeType === "join") {
+        domEdgeOutlines[outlineIdx++].setAttribute("d", d);
+      }
     }
 
     /* Walk edge labels */
@@ -764,6 +773,17 @@ async function main() {
     /* Rebuild all SVG elements (called only when data changes after recalculate) */
     g.selectAll("*").remove();
 
+    /* Edge outlines - white border behind join edges for contrast */
+    const joinGroups = renderEdgeGroups.filter((d) => d.edgeType === "join");
+    selEdgeOutlines = g.selectAll("path.edge-outline")
+      .data(joinGroups, (d) => d.key)
+      .join("path")
+      .attr("class", "edge-outline")
+      .attr("fill", "none")
+      .attr("stroke", "#fff")
+      .attr("stroke-width", 5)
+      .attr("stroke-opacity", 0.9);
+
     /* Edges - one <path> per color+edgeType group */
     selEdgePaths = g.selectAll("path.edge-group")
       .data(renderEdgeGroups, (d) => d.key)
@@ -858,6 +878,7 @@ async function main() {
     labelOrder = new Array(renderNodes.length);
     for (let i = 0; i < labelOrder.length; i++) labelOrder[i] = i;
     labelOrder.sort((a, b) => renderNodes[b].lineCount - renderNodes[a].lineCount);
+    domEdgeOutlines = selEdgeOutlines.nodes();
     domEdgePaths = selEdgePaths.nodes();
     domWalkLabels = selWalkLabels.nodes();
 
