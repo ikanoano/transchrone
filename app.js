@@ -364,7 +364,7 @@ async function main() {
   let selNodeGroups, selEdgePaths, selWalkLabels;
 
   /* Cached raw DOM arrays + data (set by rebuildDOM, reused by setPositions) */
-  let domNodeGroups, domNodeCircles, domNodeLabels, domEdgePaths, domWalkLabels;
+  let domNodeGroups, domNodeCircles, domNodeLabels, domNodeTimes, domEdgePaths, domWalkLabels;
 
   /* Reference pixel origin when positions were last fully computed */
   let refOriginX = 0, refOriginY = 0, refScale = 1;
@@ -530,9 +530,9 @@ async function main() {
   let prevDetailLevel = -1; // track zoom detail level to avoid unnecessary DOM rebuilds
 
   function getBaseRadius(zoom) {
-    if (zoom >= 14) return 11;
-    if (zoom >= 12) return 8;
-    return 5;
+    if (zoom >= 14) return 13;
+    if (zoom >= 12) return 9;
+    return 6;
   }
 
 
@@ -545,7 +545,7 @@ async function main() {
     const ox = origin.x, oy = origin.y;
     const baseRadius = getBaseRadius(zoom);
 
-    /* Node groups: one transform per station, per-node radius and label offset */
+    /* Node groups: one transform per station, per-node radius */
     for (let i = 0, n = renderNodes.length; i < n; i++) {
       const d = renderNodes[i];
       const x = d.px * scale - ox;
@@ -553,8 +553,13 @@ async function main() {
       domNodeGroups[i].setAttribute("transform", `translate(${x},${y})`);
       const r = baseRadius * Math.pow(d.lineCount, 0.35);
       domNodeCircles[i].setAttribute("r", r);
-      domNodeLabels[i].setAttribute("x", r + 3);
+      /* Labels are in a separate top layer; position absolutely */
+      const labelX = x + r + 3;
+      domNodeLabels[i].setAttribute("x", labelX);
+      domNodeLabels[i].setAttribute("y", y);
     }
+
+    cullLabels(scale, ox, oy);
 
     /* Edge paths: one d attribute per group */
     for (let i = 0, n = renderEdgeGroups.length; i < n; i++) {
@@ -580,12 +585,63 @@ async function main() {
     g.attr("transform", null);
   }
 
+  const LABEL_MIN_DIST = 40; // minimum pixel distance between visible labels
+  let labelOrder = []; // indices sorted by lineCount descending
+
+  function cullLabels(scale, ox, oy) {
+    /* Greedy distance-based label culling: process stations in lineCount descending
+       order, show label if no already-shown label is within LABEL_MIN_DIST pixels.
+       Uses a spatial grid index for O(1) neighbor lookup. */
+    const detail = getDetailLevel(map.getZoom());
+    if (detail < 1) return;
+    const D = detail >= 2 ? 0 : LABEL_MIN_DIST;
+    const grid = new Map(); // "cellR,cellC" -> [{x, y}, ...]
+    for (let k = 0, n = labelOrder.length; k < n; k++) {
+      const i = labelOrder[k];
+      const d = renderNodes[i];
+      const x = d.px * scale - ox;
+      const y = d.py * scale - oy;
+      const cr = Math.floor(x / D);
+      const cc = Math.floor(y / D);
+
+      /* Check 9 neighboring cells for any shown label within distance D */
+      let tooClose = false;
+      for (let dr = -1; dr <= 1 && !tooClose; dr++) {
+        for (let dc = -1; dc <= 1 && !tooClose; dc++) {
+          const cell = grid.get(`${cr + dr},${cc + dc}`);
+          if (!cell) continue;
+          for (let j = 0; j < cell.length; j++) {
+            const ex = x - cell[j].x;
+            const ey = y - cell[j].y;
+            if (ex * ex + ey * ey < D * D) { tooClose = true; break; }
+          }
+        }
+      }
+
+      if (tooClose) {
+        domNodeLabels[i].style.display = "none";
+        domNodeTimes[i].style.display = "none";
+      } else {
+        domNodeLabels[i].style.display = "";
+        domNodeTimes[i].style.display = "";
+      }
+      /* Always register position so suppressed stations still block
+         lower-priority ones from filling the gap */
+      const cellKey = `${cr},${cc}`;
+      const cell = grid.get(cellKey);
+      if (cell) cell.push({ x, y });
+      else grid.set(cellKey, [{ x, y }]);
+    }
+  }
+
   function panOffset() {
     /* On pan (same zoom): apply a single translate to <g> instead of updating every element */
     const origin = map.getPixelOrigin();
     const dx = refOriginX - origin.x;
     const dy = refOriginY - origin.y;
     g.attr("transform", `translate(${dx},${dy})`);
+    /* Re-cull labels with shifted origin */
+    cullLabels(refScale, origin.x, origin.y);
   }
 
   /* Distinguish click from drag: only fire recalculate if mouse barely moved */
@@ -729,7 +785,10 @@ async function main() {
       .attr("fill", "#555")
       .text((d) => `${d.weight.toFixed(1)}分`);
 
-    /* Nodes - one <g> per station containing circle + time text + name label */
+    /* Sort renderNodes by lineCount ascending so important stations render on top in SVG */
+    renderNodes.sort((a, b) => a.lineCount - b.lineCount);
+
+    /* Nodes - one <g> per station containing circle + time text */
     selNodeGroups = g.selectAll("g.node-group")
       .data(renderNodes, (d) => d.station_g_cd)
       .join("g")
@@ -774,28 +833,31 @@ async function main() {
           : ""
       );
 
-    /* Station name label with white outline */
-    selNodeGroups.append("text")
+    /* Station name labels - separate layer on top of all nodes for z-order */
+    const selLabels = g.selectAll("text.node-label")
+      .data(renderNodes, (d) => d.station_g_cd)
+      .join("text")
       .attr("class", "node-label")
-      .attr("y", 0)
-      .attr("font-size", "12px")
+      .attr("font-size", "16px")
       .attr("font-weight", "bold")
       .attr("fill", "#000")
       .attr("stroke", "#fff")
       .attr("stroke-width", 3)
       .attr("paint-order", "stroke")
       .attr("dominant-baseline", "central")
-      .style("pointer-events", "none");
-    /* x offset set by setPositions based on node radius */
-
-    /* Station name set on the label text */
-    selNodeGroups.select("text.node-label")
+      .style("pointer-events", "none")
       .text((d) => d.station_name);
 
     /* Cache raw DOM arrays for setPositions */
     domNodeGroups = selNodeGroups.nodes();
     domNodeCircles = domNodeGroups.map((el) => el.querySelector("circle.node"));
-    domNodeLabels = domNodeGroups.map((el) => el.querySelector("text.node-label"));
+    domNodeLabels = selLabels.nodes();
+    domNodeTimes = domNodeGroups.map((el) => el.querySelector("text.node-time"));
+
+    /* Build label priority order (lineCount descending) for grid-based culling */
+    labelOrder = new Array(renderNodes.length);
+    for (let i = 0; i < labelOrder.length; i++) labelOrder[i] = i;
+    labelOrder.sort((a, b) => renderNodes[b].lineCount - renderNodes[a].lineCount);
     domEdgePaths = selEdgePaths.nodes();
     domWalkLabels = selWalkLabels.nodes();
 
@@ -836,7 +898,12 @@ async function main() {
   /* On map view change:
      - zoom changed: recalculate all positions + visibility (expensive but infrequent)
      - pan only: apply single translate to <g> (O(1)) */
+  const zoomLabel = document.getElementById("zoom-level");
+  function updateZoomLabel() { zoomLabel.textContent = map.getZoom(); }
+  updateZoomLabel();
+
   map.on("moveend", () => {
+    updateZoomLabel();
     if (renderNodes.length === 0) return;
     const scale = Math.pow(2, map.getZoom());
     if (scale !== refScale) {
