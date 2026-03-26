@@ -113,6 +113,19 @@ async function main() {
     stationGroupMembers.get(station_g_cd).push(station_cd);
   }
 
+  /* Count distinct line_cd per station_g_cd */
+  const groupLineCount = new Map(); // station_g_cd -> number of distinct lines
+  for (const [, st] of stations) {
+    if (!groupLineCount.has(st.station_g_cd)) {
+      groupLineCount.set(st.station_g_cd, new Set());
+    }
+    groupLineCount.get(st.station_g_cd).add(st.line_cd);
+  }
+  /* Convert sets to counts */
+  for (const [g_cd, lineSet] of groupLineCount) {
+    groupLineCount.set(g_cd, lineSet.size);
+  }
+
   /* Compute average coordinates per station_g_cd */
   const groupCoords = new Map(); // station_g_cd -> { lat, lon }
   const groupAccum = new Map(); // station_g_cd -> { latSum, lonSum, count, station_name, pref_cd }
@@ -271,6 +284,19 @@ async function main() {
   }
   console.log("[transchrone] walk edges added:", walkEdgeSet.size);
 
+  /* Effective line count: for station_g_cd with only 1 line and walk edges, count as 2 */
+  const walkConnectedGroups = new Set();
+  for (const pairKey of walkEdgeSet) {
+    const [g1, g2] = pairKey.split("_").map(Number);
+    walkConnectedGroups.add(g1);
+    walkConnectedGroups.add(g2);
+  }
+  const groupEffectiveLineCount = new Map();
+  for (const [g_cd, count] of groupLineCount) {
+    const effective = (count === 1 && walkConnectedGroups.has(g_cd)) ? 2 : count;
+    groupEffectiveLineCount.set(g_cd, effective);
+  }
+
   const baseCy = cytoscape({ elements: cyElements, headless: true });
 
   /* --- Leaflet map setup --- */
@@ -308,7 +334,7 @@ async function main() {
   let selNodeGroups, selEdgePaths, selWalkLabels;
 
   /* Cached raw DOM arrays + data (set by rebuildDOM, reused by setPositions) */
-  let domNodeGroups, domEdgePaths, domWalkLabels;
+  let domNodeGroups, domNodeCircles, domNodeLabels, domEdgePaths, domWalkLabels;
 
   /* Reference pixel origin when positions were last fully computed */
   let refOriginX = 0, refOriginY = 0, refScale = 1;
@@ -372,6 +398,7 @@ async function main() {
         px: proj.px,
         py: proj.py,
         travelTime: groupTimes.get(d.station_g_cd),
+        lineCount: groupEffectiveLineCount.get(d.station_g_cd) || 1,
       });
     });
 
@@ -426,11 +453,12 @@ async function main() {
 
   let prevDetailLevel = -1; // track zoom detail level to avoid unnecessary DOM rebuilds
 
-  function getNodeRadius(zoom) {
+  function getBaseRadius(zoom) {
     if (zoom >= 14) return 14;
     if (zoom >= 12) return 10;
     return 6;
   }
+
 
   function setPositions() {
     /* Compute and set absolute layer coordinates on all elements.
@@ -439,18 +467,18 @@ async function main() {
     const scale = Math.pow(2, zoom);
     const origin = map.getPixelOrigin();
     const ox = origin.x, oy = origin.y;
-    const nodeRadius = getNodeRadius(zoom);
-    const labelOffsetX = nodeRadius + 3;
+    const baseRadius = getBaseRadius(zoom);
 
-    /* Node groups: one transform per station */
+    /* Node groups: one transform per station, per-node radius and label offset */
     for (let i = 0, n = renderNodes.length; i < n; i++) {
       const d = renderNodes[i];
       const x = d.px * scale - ox;
       const y = d.py * scale - oy;
       domNodeGroups[i].setAttribute("transform", `translate(${x},${y})`);
+      const r = baseRadius * Math.pow(d.lineCount, 0.35);
+      domNodeCircles[i].setAttribute("r", r);
+      domNodeLabels[i].setAttribute("x", r + 3);
     }
-    /* Update label offset (depends on zoom-level node radius) */
-    g.selectAll("text.node-label").attr("x", labelOffsetX);
 
     /* Edge paths: one d attribute per group */
     for (let i = 0, n = renderEdgeGroups.length; i < n; i++) {
@@ -690,6 +718,8 @@ async function main() {
 
     /* Cache raw DOM arrays for setPositions */
     domNodeGroups = selNodeGroups.nodes();
+    domNodeCircles = domNodeGroups.map((el) => el.querySelector("circle.node"));
+    domNodeLabels = domNodeGroups.map((el) => el.querySelector("text.node-label"));
     domEdgePaths = selEdgePaths.nodes();
     domWalkLabels = selWalkLabels.nodes();
 
