@@ -429,6 +429,7 @@ async function main() {
         py: proj.py,
         travelTime: groupTimes.get(d.station_g_cd),
         lineCount: groupEffectiveLineCount.get(d.station_g_cd) || 1,
+        isOrigin: d.station_g_cd === origin_g_cd,
       });
     });
 
@@ -691,7 +692,11 @@ async function main() {
       seenLines.add(st.line_cd);
       const color = lineColorMap.get(st.line_cd) || lineColorFromCd(st.line_cd);
       const name = lineNameMap.get(st.line_cd) || `路線${st.line_cd}`;
-      lines.push(`<div class="line-entry"><span class="line-dot" style="background:${color}"></span>${name}</div>`);
+      const lineMap = lineGroupNeighbors.get(st.line_cd);
+      const neighbors = lineMap ? lineMap.get(d.station_g_cd) : null;
+      const isTerminal = !neighbors || neighbors.size <= 1;
+      const suffix = isTerminal ? ' <span style="color:#c00">【終点】</span>' : "";
+      lines.push(`<div class="line-entry"><span class="line-dot" style="background:${color}"></span>${name}${suffix}</div>`);
     }
     const timeStr = d.travelTime !== undefined && isFinite(d.travelTime)
       ? `${Math.round(d.travelTime)}分`
@@ -805,8 +810,12 @@ async function main() {
       .attr("fill", "#555")
       .text((d) => `${d.weight.toFixed(1)}分`);
 
-    /* Sort renderNodes by lineCount ascending so important stations render on top in SVG */
-    renderNodes.sort((a, b) => a.lineCount - b.lineCount);
+    /* Sort renderNodes by lineCount ascending so important stations render on top.
+       Origin station is always last (topmost). */
+    renderNodes.sort((a, b) => {
+      if (a.isOrigin !== b.isOrigin) return a.isOrigin ? 1 : -1;
+      return a.lineCount - b.lineCount;
+    });
 
     /* Nodes - one <g> per station containing circle + time text */
     selNodeGroups = g.selectAll("g.node-group")
@@ -828,12 +837,13 @@ async function main() {
       .attr("cx", 0)
       .attr("cy", 0)
       .attr("fill", (d) =>
-        d.travelTime !== undefined && isFinite(d.travelTime)
+        d.isOrigin ? "#e00"
+        : d.travelTime !== undefined && isFinite(d.travelTime)
           ? timeToColor(d.travelTime)
           : "#888"
       )
-      .attr("stroke", "#fff")
-      .attr("stroke-width", 1);
+      .attr("stroke", (d) => d.isOrigin ? "#fff" : "#fff")
+      .attr("stroke-width", (d) => d.isOrigin ? 2 : 1);
 
     /* Travel time text centered inside the node circle */
     selNodeGroups.append("text")
@@ -843,8 +853,8 @@ async function main() {
       .attr("text-anchor", "middle")
       .attr("dominant-baseline", "central")
       .attr("font-weight", "bold")
-      .attr("fill", "#000")
-      .attr("stroke", "#fff")
+      .attr("fill", (d) => d.isOrigin ? "#fff" : "#000")
+      .attr("stroke", (d) => d.isOrigin ? "#e00" : "#fff")
       .attr("stroke-width", 2.5)
       .attr("paint-order", "stroke")
       .text((d) =>
@@ -860,7 +870,7 @@ async function main() {
       .attr("class", "node-label")
       .attr("font-size", "16px")
       .attr("font-weight", "bold")
-      .attr("fill", "#000")
+      .attr("fill", (d) => d.isOrigin ? "#e00" : "#000")
       .attr("stroke", "#fff")
       .attr("stroke-width", 3)
       .attr("paint-order", "stroke")
@@ -877,7 +887,11 @@ async function main() {
     /* Build label priority order (lineCount descending) for grid-based culling */
     labelOrder = new Array(renderNodes.length);
     for (let i = 0; i < labelOrder.length; i++) labelOrder[i] = i;
-    labelOrder.sort((a, b) => renderNodes[b].lineCount - renderNodes[a].lineCount);
+    labelOrder.sort((a, b) => {
+      const ao = renderNodes[a].isOrigin, bo = renderNodes[b].isOrigin;
+      if (ao !== bo) return ao ? -1 : 1;
+      return renderNodes[b].lineCount - renderNodes[a].lineCount;
+    });
     domEdgeOutlines = selEdgeOutlines.nodes();
     domEdgePaths = selEdgePaths.nodes();
     domWalkLabels = selWalkLabels.nodes();
