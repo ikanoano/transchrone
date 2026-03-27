@@ -59,11 +59,12 @@ async function main() {
   /* Load manifest to resolve CSV filenames, then load CSV data */
   const manifest = await fetch("ekidata/manifest.json").then((r) => r.json());
   console.log("[transchrone] manifest:", manifest);
-  const [stationRows, joinRows, lineRows, prefRows] = await Promise.all([
+  const [stationRows, joinRows, lineRows, prefRows, chikaRows] = await Promise.all([
     loadCSV(`ekidata/${manifest.station}`),
     loadCSV(`ekidata/${manifest.join}`),
     loadCSV(`ekidata/${manifest.line}`),
     loadCSV("ekidata/pref.csv"),
+    loadCSV("chika/L01-26.csv"),
   ]);
 
   /* Build pref_cd -> pref_name map */
@@ -337,6 +338,15 @@ async function main() {
     maxZoom: 19,
   }).addTo(map);
 
+  /* Voronoi land price overlay (Canvas, behind graph) */
+  const voronoiPane = map.createPane("voronoiPane");
+  voronoiPane.style.zIndex = 400;
+  const voronoiCanvas = document.createElement("canvas");
+  voronoiCanvas.style.position = "absolute";
+  voronoiCanvas.style.top = "0";
+  voronoiCanvas.style.left = "0";
+  voronoiPane.appendChild(voronoiCanvas);
+
   /* D3 SVG overlay - use a custom pane with pointer-events enabled */
   const graphPane = map.createPane("graphPane");
   graphPane.style.zIndex = 450;
@@ -375,6 +385,62 @@ async function main() {
   function projectToZoom0(lat, lon) {
     const p = crs.latLngToPoint(L.latLng(lat, lon), 0);
     return { px: p.x, py: p.y };
+  }
+
+  /* --- Land price Voronoi layer --- */
+
+  /* Parse chika points (lat/lon/price) for Voronoi rendering */
+  const chikaData = chikaRows.map(row => ({
+    lat: Number(row.lat),
+    lon: Number(row.lon),
+    price: Number(row.price),
+  }));
+  console.log("[transchrone] chika points loaded:", chikaData.length);
+
+  /* Log-scale color mapping: low=blue, mid=yellow, high=red */
+  const priceLogScale = d3.scaleLog()
+    .domain([5000, 5000000])
+    .range([0, 1])
+    .clamp(true);
+
+  /* Pre-compute color strings for each point */
+  const chikaColors = chikaData.map(d => d3.interpolateYlOrRd(priceLogScale(d.price)));
+
+  function drawVoronoi() {
+    const size = map.getSize();
+    const dpr = window.devicePixelRatio || 1;
+    voronoiCanvas.width = size.x * dpr;
+    voronoiCanvas.height = size.y * dpr;
+    voronoiCanvas.style.width = size.x + "px";
+    voronoiCanvas.style.height = size.y + "px";
+
+    /* Position canvas at viewport top-left in layer coordinates.
+       Leaflet moves _mapPane via CSS transform; this places the canvas
+       so that canvas (0,0) = viewport (0,0) regardless of pan state. */
+    const topLeft = map.containerPointToLayerPoint([0, 0]);
+    L.DomUtil.setPosition(voronoiCanvas, topLeft);
+
+    const ctx = voronoiCanvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+
+    /* Convert geo points to container (viewport) coordinates */
+    const pts = new Float64Array(chikaData.length * 2);
+    for (let i = 0, n = chikaData.length; i < n; i++) {
+      const cp = map.latLngToContainerPoint([chikaData[i].lat, chikaData[i].lon]);
+      pts[i * 2] = cp.x;
+      pts[i * 2 + 1] = cp.y;
+    }
+
+    const delaunay = new d3.Delaunay(pts);
+    const voronoi = delaunay.voronoi([0, 0, size.x, size.y]);
+
+    ctx.globalAlpha = 0.25;
+    for (let i = 0, n = chikaData.length; i < n; i++) {
+      ctx.beginPath();
+      voronoi.renderCell(i, ctx);
+      ctx.fillStyle = chikaColors[i];
+      ctx.fill();
+    }
   }
 
   function runDijkstra(origin_g_cd) {
@@ -939,6 +1005,7 @@ async function main() {
 
   map.on("moveend", () => {
     updateZoomLabel();
+    drawVoronoi();
     if (renderNodes.length === 0) return;
     const scale = Math.pow(2, map.getZoom());
     if (scale !== refScale) {
@@ -981,6 +1048,10 @@ async function main() {
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#search")) searchResults.style.display = "none";
   });
+
+  /* Initial draw (moveend listener is registered after setView, so it
+     won't fire for the initial view — draw Voronoi explicitly here) */
+  drawVoronoi();
 
   /* Initial calculation */
   const tokyoStation = stations.get(1130101);
