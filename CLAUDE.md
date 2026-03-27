@@ -13,6 +13,8 @@
 
 ## データ
 
+### 駅データ
+
 - CSVファイル名は `generate-manifest.sh` で `ekidata/manifest.json` に書き出す
 - ファイル名にはglob (`station*.csv` 等) で最新日付のものを採用する
 - 都道府県データ: `ekidata/pref.csv` (固定ファイル名)
@@ -22,6 +24,13 @@
 - e_statusの値: 0=運用中, 1=運用前, 2=廃止 (全テーブル共通)
 - 廃止駅・廃止路線 (e_status=2) は除外する
 - 無料版のためstation_name_k, station_name_rは空。line_color_cは一部路線のみ値あり
+
+### 地価公示データ
+
+- 出典: 国土数値情報 https://nlftp.mlit.go.jp/ksj/ (L01: 地価公示)
+- 元データ: GeoJSON (`L01-26_GML/L01-26.geojson`, 約80MB, gitで管理しない)
+- `extract-chika.sh` でGeoJSONから必要列のみ抽出 → `chika/L01-26.csv` (約2.5MB)
+- CSV列: lon, lat, price (円/m², L01_008), use (利用現況, L01_028), address (所在地, L01_025)
 
 ## グラフ構築 (元グラフ)
 
@@ -80,6 +89,23 @@
   - ズームイン時: ノード＋ラベル＋辺＋辺ラベルを表示
   - 閾値: zoom 12でラベル・辺表示、zoom 14で辺ラベル表示
   - ズーム切替はDOM再生成ではなくdisplay属性の切替で行う
+
+## 地価ボロノイレイヤー
+
+- 地価公示の全国約25,000地点をボロノイ分割し、Canvasで地図上に描画
+- 描画レイヤー: voronoiPane (zIndex 400) — graphPane (450) より奥で、タイルより手前
+- 座標変換: `map.latLngToContainerPoint()` でビューポート座標を取得し、
+  `map.containerPointToLayerPoint([0,0])` でCanvasをビューポート左上に配置
+- moveendイベントで毎回再描画 (d3.Delaunay + Canvas描画で25k点でも十分高速)
+- 色: d3.interpolateViridis (反転) — 安い=黄色(明), 高い=紫(暗)
+- 対数スケール: 価格帯が数桁にわたるため (5千〜500万円/m²)
+- 透明度: 価格に比例 (安い=0.15, 高い=0.5) — 安い地域は地図に溶け込む
+- UIコントロール (右上パネル):
+  - チェックボックスでレイヤーのon/off
+  - デュアルレンジスライダーで色スケールの下限・上限を調整
+  - スライダー値→価格: `CHIKA_BASE * 10^(v/2.5)` (対数的に均等)
+  - 表示価格は最上位桁の1桁下で丸める (例: 123万→120万)
+  - 各つまみは他方を超えられない
 
 ## インタラクション
 

@@ -398,19 +398,22 @@ async function main() {
   console.log("[transchrone] chika points loaded:", chikaData.length);
 
   /* Color scale state: chikaMin/chikaMax define the price range mapped to
-     d3.interpolateYlOrRd (yellow=low, red=high). Log scale because land
-     prices span several orders of magnitude (5k ~ 5M yen/m²). */
+     reversed d3.interpolateViridis (cheap=bright yellow, expensive=dark purple).
+     Log scale because prices span several orders of magnitude (5k ~ 5M yen/m²).
+     Alpha also scales with price so cheap areas fade into the background. */
   const CHIKA_BASE = 5000; // price at slider position 0
   let chikaMin = CHIKA_BASE, chikaMax = 5000000;
   let chikaVisible = true;
   let chikaColors = []; // pre-computed color string per point
+  let chikaAlphas = []; // pre-computed alpha per point
 
   function recomputeChikaColors() {
     const scale = d3.scaleLog()
       .domain([chikaMin, chikaMax])
       .range([0, 1])
       .clamp(true);
-    chikaColors = chikaData.map(d => d3.interpolateYlOrRd(scale(d.price)));
+    chikaColors = chikaData.map(d => d3.interpolateViridis(1 - scale(d.price)));
+    chikaAlphas = chikaData.map(d => 0.15 + 0.35 * scale(d.price));
   }
   recomputeChikaColors();
 
@@ -502,10 +505,10 @@ async function main() {
     const delaunay = new d3.Delaunay(pts);
     const voronoi = delaunay.voronoi([0, 0, size.x, size.y]);
 
-    ctx.globalAlpha = 0.4;
     for (let i = 0, n = chikaData.length; i < n; i++) {
       ctx.beginPath();
       voronoi.renderCell(i, ctx);
+      ctx.globalAlpha = chikaAlphas[i];
       ctx.fillStyle = chikaColors[i];
       ctx.fill();
     }
