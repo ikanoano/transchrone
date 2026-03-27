@@ -397,16 +397,84 @@ async function main() {
   }));
   console.log("[transchrone] chika points loaded:", chikaData.length);
 
-  /* Log-scale color mapping: low=blue, mid=yellow, high=red */
-  const priceLogScale = d3.scaleLog()
-    .domain([5000, 5000000])
-    .range([0, 1])
-    .clamp(true);
+  /* Color scale state: chikaMin/chikaMax define the price range mapped to
+     d3.interpolateYlOrRd (yellow=low, red=high). Log scale because land
+     prices span several orders of magnitude (5k ~ 5M yen/m²). */
+  const CHIKA_BASE = 5000; // price at slider position 0
+  let chikaMin = CHIKA_BASE, chikaMax = 5000000;
+  let chikaVisible = true;
+  let chikaColors = []; // pre-computed color string per point
 
-  /* Pre-compute color strings for each point */
-  const chikaColors = chikaData.map(d => d3.interpolateYlOrRd(priceLogScale(d.price)));
+  function recomputeChikaColors() {
+    const scale = d3.scaleLog()
+      .domain([chikaMin, chikaMax])
+      .range([0, 1])
+      .clamp(true);
+    chikaColors = chikaData.map(d => d3.interpolateYlOrRd(scale(d.price)));
+  }
+  recomputeChikaColors();
+
+  /* Dual-range slider: maps slider value (0..7.5) to price via
+     CHIKA_BASE * 10^(v/2.5), then rounds to one digit below the leading
+     digit (e.g. 1,234,567 → rounds to 10,000s → 1,230,000). */
+  function sliderToPrice(v) {
+    const raw = CHIKA_BASE * Math.pow(10, Number(v) / 2.5);
+    const step = Math.pow(10, Math.floor(Math.log10(raw)) - 1);
+    return Math.round(raw / step) * step;
+  }
+  function formatPrice(p) { return p.toLocaleString("ja-JP"); }
+
+  /* Control panel: toggle + dual-range slider with fill bar between thumbs */
+  const chikaToggle = document.getElementById("chika-toggle");
+  const chikaMinSlider = document.getElementById("chika-min");
+  const chikaMaxSlider = document.getElementById("chika-max");
+  const chikaMinLabel = document.getElementById("chika-min-label");
+  const chikaMaxLabel = document.getElementById("chika-max-label");
+  const chikaFill = document.getElementById("chika-fill");
+
+  function updateChikaUI() {
+    chikaMinLabel.textContent = formatPrice(chikaMin);
+    chikaMaxLabel.textContent = formatPrice(chikaMax);
+    const pct = (v) => (Number(v) / 7.5) * 100;
+    chikaFill.style.left = pct(chikaMinSlider.value) + "%";
+    chikaFill.style.width = (pct(chikaMaxSlider.value) - pct(chikaMinSlider.value)) + "%";
+  }
+  updateChikaUI();
+
+  chikaToggle.addEventListener("change", () => {
+    chikaVisible = chikaToggle.checked;
+    voronoiPane.style.display = chikaVisible ? "" : "none";
+    if (chikaVisible) drawVoronoi();
+  });
+
+  /* Each thumb clamps so it cannot cross the other */
+  chikaMinSlider.addEventListener("input", () => {
+    if (Number(chikaMinSlider.value) > Number(chikaMaxSlider.value)) {
+      chikaMinSlider.value = chikaMaxSlider.value;
+    }
+    chikaMin = sliderToPrice(chikaMinSlider.value);
+    chikaMax = sliderToPrice(chikaMaxSlider.value);
+    if (chikaMax <= chikaMin) chikaMax = chikaMin + 1;
+    updateChikaUI();
+    recomputeChikaColors();
+    if (chikaVisible) drawVoronoi();
+  });
+
+  chikaMaxSlider.addEventListener("input", () => {
+    if (Number(chikaMaxSlider.value) < Number(chikaMinSlider.value)) {
+      chikaMaxSlider.value = chikaMinSlider.value;
+    }
+    chikaMin = sliderToPrice(chikaMinSlider.value);
+    chikaMax = sliderToPrice(chikaMaxSlider.value);
+    if (chikaMax <= chikaMin) chikaMax = chikaMin + 1;
+    updateChikaUI();
+    recomputeChikaColors();
+    if (chikaVisible) drawVoronoi();
+  });
 
   function drawVoronoi() {
+    if (!chikaVisible) return;
+
     const size = map.getSize();
     const dpr = window.devicePixelRatio || 1;
     voronoiCanvas.width = size.x * dpr;
@@ -434,7 +502,7 @@ async function main() {
     const delaunay = new d3.Delaunay(pts);
     const voronoi = delaunay.voronoi([0, 0, size.x, size.y]);
 
-    ctx.globalAlpha = 0.25;
+    ctx.globalAlpha = 0.4;
     for (let i = 0, n = chikaData.length; i < n; i++) {
       ctx.beginPath();
       voronoi.renderCell(i, ctx);
