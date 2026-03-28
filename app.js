@@ -374,7 +374,9 @@ async function main() {
   let selNodeGroups, selEdgeOutlines, selEdgePaths, selWalkLabels;
 
   /* Cached raw DOM arrays + data (set by rebuildDOM, reused by setPositions) */
-  let domNodeGroups, domNodeCircles, domNodeLabels, domNodeTimes, domEdgeOutlines, domEdgePaths, domWalkLabels;
+  let domNodeGroups, domNodeCircles, domNodeLabels, domNodeTimes, domEdgeOutlines, domEdgePaths, domWalkLabels, domHitTestPaths;
+  let nodeIndexByGCd = new Map();
+  let highlightGroup = null;
 
   /* Reference pixel origin when positions were last fully computed */
   let refOriginX = 0, refOriginY = 0, refScale = 1;
@@ -634,11 +636,16 @@ async function main() {
       const key = d.edgeType === "walk" ? `walk_${d.color}` : `join_${d.line_cd}`;
       let grp = edgeGroupMap.get(key);
       if (!grp) {
-        grp = { key, color: d.color, edgeType: d.edgeType, segments: [], offsets: [] };
+        grp = { key, color: d.color, edgeType: d.edgeType, segments: [], offsets: [],
+                line_cd: d.line_cd, stationGCds: new Set() };
         edgeGroupMap.set(key, grp);
       }
       grp.segments.push(srcPx.px, srcPx.py, tgtPx.px, tgtPx.py);
       grp.offsets.push(offNx, offNy, offPx);
+      if (d.edgeType === "join") {
+        grp.stationGCds.add(src.station_g_cd);
+        grp.stationGCds.add(tgt.station_g_cd);
+      }
 
       if (d.edgeType === "walk") {
         walkLabels.push({
@@ -700,10 +707,13 @@ async function main() {
 
     cullLabels(scale, ox, oy);
 
+    /* Remove stale highlight overlay on zoom change */
+    if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
+
     /* Edge paths: one d attribute per group.
        Parallel edge offsets are applied here in screen pixels so spacing
        stays constant regardless of zoom level. */
-    let outlineIdx = 0;
+    let outlineIdx = 0, hitTestIdx = 0;
     for (let i = 0, n = renderEdgeGroups.length; i < n; i++) {
       const segs = renderEdgeGroups[i].segments;
       const offs = renderEdgeGroups[i].offsets;
@@ -715,6 +725,7 @@ async function main() {
       domEdgePaths[i].setAttribute("d", d);
       if (renderEdgeGroups[i].edgeType === "join") {
         domEdgeOutlines[outlineIdx++].setAttribute("d", d);
+        domHitTestPaths[hitTestIdx++].setAttribute("d", d);
       }
     }
 
@@ -911,6 +922,82 @@ async function main() {
   document.addEventListener("click", hideContextMenu);
   map.on("movestart", hideContextMenu);
 
+  /* Edge hover highlight: clone edge path + stations into a top-level overlay */
+  function onEdgeMouseOver(event, edgeGroup) {
+    if (highlightGroup) highlightGroup.remove();
+    const hlG = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    hlG.setAttribute("class", "edge-highlight");
+
+    const edgeIdx = renderEdgeGroups.indexOf(edgeGroup);
+    const pathD = domEdgePaths[edgeIdx].getAttribute("d");
+
+    /* Edge outline */
+    const outline = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    outline.setAttribute("d", pathD);
+    outline.setAttribute("fill", "none");
+    outline.setAttribute("stroke", "#fff");
+    outline.setAttribute("stroke-width", "7");
+    outline.setAttribute("stroke-opacity", "0.9");
+    hlG.appendChild(outline);
+
+    /* Edge path */
+    const edge = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    edge.setAttribute("d", pathD);
+    edge.setAttribute("fill", "none");
+    edge.setAttribute("stroke", edgeGroup.color);
+    edge.setAttribute("stroke-width", "4");
+    edge.setAttribute("stroke-opacity", "1");
+    hlG.appendChild(edge);
+
+    /* Clone station circles (with time text inside); stroke in line color */
+    for (const g_cd of edgeGroup.stationGCds) {
+      const idx = nodeIndexByGCd.get(g_cd);
+      if (idx === undefined) continue;
+      const clone = domNodeGroups[idx].cloneNode(true);
+      const timeText = clone.querySelector("text.node-time");
+      if (timeText) timeText.style.display = "";
+      const circle = clone.querySelector("circle.node");
+      if (circle) {
+        const outerCircle = circle.cloneNode(false);
+        outerCircle.setAttribute("stroke", "#fff");
+        outerCircle.setAttribute("stroke-width", "5");
+        clone.insertBefore(outerCircle, circle);
+        circle.setAttribute("stroke", edgeGroup.color);
+        circle.setAttribute("stroke-width", "3");
+      }
+      hlG.appendChild(clone);
+    }
+
+    /* Clone station name labels on top */
+    for (const g_cd of edgeGroup.stationGCds) {
+      const idx = nodeIndexByGCd.get(g_cd);
+      if (idx === undefined) continue;
+      const clone = domNodeLabels[idx].cloneNode(true);
+      clone.style.display = "";
+      hlG.appendChild(clone);
+    }
+
+    g.node().appendChild(hlG);
+    highlightGroup = hlG;
+
+    /* Tooltip: reuse same element and line-dot style as station tooltip */
+    const lineName = lineNameMap.get(edgeGroup.line_cd) || `路線${edgeGroup.line_cd}`;
+    tooltip.innerHTML = `<div class="line-entry"><span class="line-dot" style="background:${edgeGroup.color}"></span><strong>${lineName}</strong></div>`;
+    tooltip.style.display = "block";
+    tooltip.style.left = `${event.clientX + 12}px`;
+    tooltip.style.top = `${event.clientY + 12}px`;
+  }
+
+  function onEdgeMouseMove(event) {
+    tooltip.style.left = `${event.clientX + 12}px`;
+    tooltip.style.top = `${event.clientY + 12}px`;
+  }
+
+  function onEdgeMouseOut() {
+    if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
+    tooltip.style.display = "none";
+  }
+
   function rebuildDOM() {
     /* Rebuild all SVG elements (called only when data changes after recalculate) */
     g.selectAll("*").remove();
@@ -946,6 +1033,21 @@ async function main() {
       .attr("font-size", "9px")
       .attr("fill", "#555")
       .text((d) => `${d.weight.toFixed(1)}分`);
+
+    /* Hit-test paths for join edges: wide invisible strokes above edges, below nodes */
+    const hitTestData = renderEdgeGroups.filter(d => d.edgeType === "join");
+    g.selectAll("path.edge-hit")
+      .data(hitTestData, d => d.key)
+      .join("path")
+      .attr("class", "edge-hit")
+      .attr("fill", "none")
+      .attr("stroke", "transparent")
+      .attr("stroke-width", 15)
+      .style("pointer-events", "stroke")
+      .style("cursor", "pointer")
+      .on("mouseover", onEdgeMouseOver)
+      .on("mousemove", onEdgeMouseMove)
+      .on("mouseout", onEdgeMouseOut);
 
     /* Sort renderNodes by lineCount ascending so important stations render on top.
        Origin station is always last (topmost). */
@@ -1032,6 +1134,13 @@ async function main() {
     domEdgeOutlines = selEdgeOutlines.nodes();
     domEdgePaths = selEdgePaths.nodes();
     domWalkLabels = selWalkLabels.nodes();
+    domHitTestPaths = g.selectAll("path.edge-hit").nodes();
+
+    /* Build station_g_cd -> renderNodes index map for edge highlight */
+    nodeIndexByGCd = new Map();
+    for (let i = 0; i < renderNodes.length; i++) {
+      nodeIndexByGCd.set(renderNodes[i].station_g_cd, i);
+    }
 
     /* Apply visibility and positions */
     prevDetailLevel = -1;

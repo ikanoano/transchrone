@@ -106,8 +106,11 @@
   /* Faster text rendering */
   .leaflet-zoom-hide { text-rendering: optimizeSpeed; }
   /* Zoom-level visibility and sizing via CSS class on <g> */
+  .edge-highlight, .edge-highlight * { pointer-events: none !important; }
   .zoom-0 path.edge-outline,
   .zoom-0 path.edge-group,
+  .zoom-0 path.edge-hit,
+  .zoom-0 .edge-highlight,
   .zoom-0 text.walk-label,
   .zoom-0 text.node-time,
   .zoom-0 text.node-label { display: none; }
