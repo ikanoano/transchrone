@@ -3,7 +3,7 @@
 /* Build adjacency list from edge array.
    Each edge: { source, target, weight, ... }
    Returns Map<nodeId, [{ target, weight, ...rest }]> */
-function buildAdjacencyList(edges) {
+export function buildAdjacencyList(edges) {
   const adj = new Map();
   for (const { source, target, weight, ...rest } of edges) {
     let srcList = adj.get(source);
@@ -19,7 +19,7 @@ function buildAdjacencyList(edges) {
 /* Dijkstra's algorithm with binary min-heap.
    sources: array of { id, dist } (allows multiple start nodes with initial distances).
    Returns Map<nodeId, distance>. */
-function dijkstra(adj, sources) {
+export function dijkstra(adj, sources) {
   const dist = new Map();
   const heap = new MinHeap();
 
