@@ -842,10 +842,14 @@ async function main() {
 
   /* Hide context menu on any click or map interaction */
   document.addEventListener("click", hideContextMenu);
+  /* isMoving suppresses edge hover while the map is panning/zooming. */
+  let isMoving = false;
   map.on("movestart", hideContextMenu);
+  map.on("movestart", () => { isMoving = true; clearEdgeHighlight(); });
 
   /* Edge hover highlight: clone edge path + stations into a top-level overlay */
   function onEdgeMouseOver(event, edgeGroup) {
+    if (isMoving) return;
     if (highlightGroup) highlightGroup.remove();
     const hlG = document.createElementNS("http://www.w3.org/2000/svg", "g");
     hlG.setAttribute("class", "edge-highlight");
@@ -898,9 +902,10 @@ async function main() {
       const idx = nodeIndexByGCd.get(g_cd);
       if (idx === undefined) continue;
 
-      /* Hide the original label */
-      domNodeLabels[idx].style.display = "none";
-      hiddenLabels.push(domNodeLabels[idx]);
+      /* Hide the original label, preserving its current display state for restore */
+      const labelEl = domNodeLabels[idx];
+      hiddenLabels.push({ el: labelEl, prev: labelEl.style.display });
+      labelEl.style.display = "none";
 
       const clone = domNodeLabels[idx].cloneNode(true);
       clone.style.display = "";
@@ -941,11 +946,16 @@ async function main() {
     positionTooltip(event);
   }
 
-  function onEdgeMouseOut() {
+  /* Remove the highlight overlay and restore hidden labels. */
+  function clearEdgeHighlight() {
     if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
-    for (const el of hiddenLabels) el.style.display = "";
+    for (const { el, prev } of hiddenLabels) el.style.display = prev;
     hiddenLabels = [];
     tooltip.style.display = "none";
+  }
+
+  function onEdgeMouseOut() {
+    clearEdgeHighlight();
   }
 
   function rebuildDOM() {
@@ -1142,6 +1152,7 @@ async function main() {
     } else {
       panOffset();
     }
+    isMoving = false;
   });
 
   /* Search UI */
