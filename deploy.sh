@@ -1,8 +1,14 @@
 #!/bin/bash
 # Deploy to Cloudflare Pages
 # Uploads: git-tracked files + build artifacts (ekidata/, chika/)
+#
+# Usage:
+#   ./deploy.sh            -> production (transchrone.pages.dev)
+#   ./deploy.sh preview    -> preview    (preview.transchrone.pages.dev)
+#   ./deploy.sh <branch>   -> preview    (<branch>.transchrone.pages.dev)
 set -e
 
+BRANCH="${1:-}"
 DEPLOY_DIR=$(mktemp -d)
 trap "rm -rf '$DEPLOY_DIR'" EXIT
 
@@ -15,6 +21,10 @@ rsync -a ekidata/ "$DEPLOY_DIR/ekidata/"
 rsync -a chika/ "$DEPLOY_DIR/chika/"
 
 echo "Deploying..."
-~/.bun/bin/bunx wrangler pages deploy "$DEPLOY_DIR" --project-name transchrone
+BRANCH_OPT=""
+if [ -n "$BRANCH" ]; then
+  BRANCH_OPT="--branch $BRANCH"
+fi
+~/.bun/bin/bunx wrangler pages deploy "$DEPLOY_DIR" --project-name transchrone $BRANCH_OPT
 
 echo "Done."
