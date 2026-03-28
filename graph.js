@@ -18,9 +18,10 @@ export function buildAdjacencyList(edges) {
 
 /* Dijkstra's algorithm with binary min-heap.
    sources: array of { id, dist } (allows multiple start nodes with initial distances).
-   Returns Map<nodeId, distance>. */
+   Returns { dist: Map<nodeId, distance>, prev: Map<nodeId, predecessorId> }. */
 export function dijkstra(adj, sources) {
   const dist = new Map();
+  const prev = new Map();
   const heap = new MinHeap();
 
   for (const { id, dist: d } of sources) {
@@ -35,14 +36,15 @@ export function dijkstra(adj, sources) {
     if (!neighbors) continue;
     for (const edge of neighbors) {
       const nd = d + edge.weight;
-      const prev = dist.get(edge.target);
-      if (prev === undefined || nd < prev) {
+      const old = dist.get(edge.target);
+      if (old === undefined || nd < old) {
         dist.set(edge.target, nd);
+        prev.set(edge.target, u);
         heap.push(nd, edge.target);
       }
     }
   }
-  return dist;
+  return { dist, prev };
 }
 
 /* Binary min-heap keyed by numeric priority */

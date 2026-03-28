@@ -25,6 +25,7 @@ export function initView(map, svgG, data, callbacks) {
   let renderEdgeGroups = [];
   let renderWalkLabels = [];
   let minSummedTime = 0;
+  let allGroupPrev = [];
 
   /* Cached D3 selections */
   let selNodeGroups, selEdgeOutlines, selEdgePaths, selWalkLabels;
@@ -165,8 +166,9 @@ export function initView(map, svgG, data, callbacks) {
     renderEdgeGroups = [...walkGroups, ...joinGroups];
   }
 
-  function buildRenderNodes(summedTimes, selectedSet, allGroupTimes) {
+  function buildRenderNodes(summedTimes, selectedSet, allGroupTimes, groupPrevMaps) {
     minSummedTime = summedTimes.size > 0 ? Math.min(...summedTimes.values()) : 0;
+    allGroupPrev = groupPrevMaps || [];
     renderNodes = [];
     for (const [g_cd, info] of groupInfo) {
       const proj = projectToZoom0(info.lat, info.lon);
@@ -357,14 +359,105 @@ export function initView(map, svgG, data, callbacks) {
     return `<strong>${d.station_name}</strong> (${timeStr})<br>${lines.join("")}`;
   }
 
+  let pathHighlightGCd = null;
+
+  /* Trace shortest path from g_cd back to origin using predecessor map */
+  function tracePath(g_cd, groupPrev) {
+    const path = [g_cd];
+    let cur = g_cd;
+    const visited = new Set([cur]);
+    while (groupPrev.has(cur)) {
+      cur = groupPrev.get(cur);
+      if (visited.has(cur)) break;
+      visited.add(cur);
+      path.push(cur);
+    }
+    return path;
+  }
+
+  function highlightShortestPath(d) {
+    if (allGroupPrev.length === 0) return;
+    if (d.isSelected) return;
+    if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
+
+    const hlG = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    hlG.setAttribute("class", "path-highlight");
+    hlG.style.pointerEvents = "none";
+
+    const pathStations = new Set();
+
+    for (let oi = 0; oi < allGroupPrev.length; oi++) {
+      const path = tracePath(d.station_g_cd, allGroupPrev[oi]);
+      if (path.length < 2) continue;
+
+      let pathD = "";
+      for (let i = 0; i < path.length; i++) {
+        const idx = nodeIndexByGCd.get(path[i]);
+        if (idx === undefined) break;
+        const node = renderNodes[idx];
+        const x = node.px * refScale - refOriginX;
+        const y = node.py * refScale - refOriginY;
+        pathD += i === 0 ? `M${x},${y}` : `L${x},${y}`;
+        pathStations.add(path[i]);
+      }
+
+      const glow = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      glow.setAttribute("d", pathD);
+      glow.setAttribute("fill", "none");
+      glow.setAttribute("stroke", "#fff");
+      glow.setAttribute("stroke-width", "8");
+      glow.setAttribute("stroke-opacity", "0.7");
+      glow.setAttribute("stroke-linecap", "round");
+      glow.setAttribute("stroke-linejoin", "round");
+      hlG.appendChild(glow);
+    }
+
+    if (pathStations.size === 0) return;
+
+    const sortedPathStations = [...pathStations].sort((a, b) => {
+      const ai = nodeIndexByGCd.get(a), bi = nodeIndexByGCd.get(b);
+      if (ai === undefined || bi === undefined) return 0;
+      return renderNodes[ai].lineCount - renderNodes[bi].lineCount;
+    });
+
+    for (const g_cd of sortedPathStations) {
+      const idx = nodeIndexByGCd.get(g_cd);
+      if (idx === undefined) continue;
+      const clone = domNodeGroups[idx].cloneNode(true);
+      clone.style.pointerEvents = "none";
+      const circle = clone.querySelector("circle.node");
+      if (circle) {
+        const outerCircle = circle.cloneNode(false);
+        outerCircle.setAttribute("stroke", "#fff");
+        outerCircle.setAttribute("stroke-width", "7");
+        outerCircle.setAttribute("stroke-opacity", "0.7");
+        clone.insertBefore(outerCircle, circle);
+      }
+      hlG.appendChild(clone);
+    }
+
+    svgG.node().appendChild(hlG);
+    highlightGroup = hlG;
+    pathHighlightGCd = d.station_g_cd;
+  }
+
   function onStationMouseOver(event, d) {
     tooltip.innerHTML = buildTooltipHTML(d);
     tooltip.style.display = "block";
     positionTooltip(event);
+    if (pathHighlightGCd !== d.station_g_cd) {
+      highlightShortestPath(d);
+    }
   }
 
-  function onStationMouseOut() {
+  function onStationMouseOut(event) {
+    /* Ignore mouseout if moving into the highlight overlay */
+    if (highlightGroup && highlightGroup.contains(event.relatedTarget)) return;
     tooltip.style.display = "none";
+    if (pathHighlightGCd !== null) {
+      if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
+      pathHighlightGCd = null;
+    }
   }
 
   function hideContextMenu() {

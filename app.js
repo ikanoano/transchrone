@@ -58,7 +58,7 @@ async function main() {
 
   function computeGroupTimes(origin_g_cd) {
     const originMembers = stationGroupMembers.get(origin_g_cd) || [];
-    if (originMembers.length === 0) return new Map();
+    if (originMembers.length === 0) return { groupTimes: new Map(), groupPrev: new Map() };
     const originSet = new Set(originMembers);
 
     const edges = baseEdges.map(e =>
@@ -69,16 +69,39 @@ async function main() {
     const adj = buildAdjacencyList(edges);
 
     const sources = originMembers.map(id => ({ id, dist: 0 }));
-    const dist = dijkstra(adj, sources);
+    const { dist, prev } = dijkstra(adj, sources);
 
     const groupTimes = new Map();
+    const groupBestStation = new Map();
     for (const [station_cd, d] of dist) {
       const st = stations.get(station_cd);
       if (!st) continue;
-      const prev = groupTimes.get(st.station_g_cd);
-      if (prev === undefined || d < prev) groupTimes.set(st.station_g_cd, d);
+      const old = groupTimes.get(st.station_g_cd);
+      if (old === undefined || d < old) {
+        groupTimes.set(st.station_g_cd, d);
+        groupBestStation.set(st.station_g_cd, station_cd);
+      }
     }
-    return groupTimes;
+
+    /* Build group-level predecessor map by following prev chain
+       until leaving the current station group */
+    const groupPrev = new Map();
+    for (const [g_cd, station_cd] of groupBestStation) {
+      let cur = station_cd;
+      while (true) {
+        const p = prev.get(cur);
+        if (p === undefined) break;
+        const pSt = stations.get(p);
+        if (!pSt) break;
+        if (pSt.station_g_cd !== g_cd) {
+          groupPrev.set(g_cd, pSt.station_g_cd);
+          break;
+        }
+        cur = p;
+      }
+    }
+
+    return { groupTimes, groupPrev };
   }
 
   function recalculateMulti() {
@@ -87,7 +110,9 @@ async function main() {
     loading.classList.add("active");
 
     setTimeout(() => {
-      const allGroupTimes = origins.map(([g_cd]) => computeGroupTimes(g_cd));
+      const allResults = origins.map(([g_cd]) => computeGroupTimes(g_cd));
+      const allGroupTimes = allResults.map(r => r.groupTimes);
+      const allGroupPrev = allResults.map(r => r.groupPrev);
       const selectedSet = new Set(selectedStations.keys());
 
       const summedTimes = new Map();
@@ -102,7 +127,7 @@ async function main() {
         if (reachable) summedTimes.set(g_cd, sum);
       }
 
-      view.buildRenderNodes(summedTimes, selectedSet, allGroupTimes);
+      view.buildRenderNodes(summedTimes, selectedSet, allGroupTimes, allGroupPrev);
       view.rebuildDOM();
 
       const names = origins.map(([, name]) => name);
