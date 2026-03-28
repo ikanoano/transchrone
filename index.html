@@ -104,6 +104,22 @@
     display: inline-block; width: 10px; height: 10px;
     border-radius: 50%; margin-right: 4px; vertical-align: middle;
   }
+  #tips {
+    position: fixed; top: 80px; left: 50%; transform: translateX(-50%);
+    z-index: 10001;
+    background: rgba(0,0,0,0.65); color: #fff;
+    padding: 14px 22px; border-radius: 8px;
+    font-size: 15px; line-height: 1.7; text-align: center;
+    pointer-events: none;
+    opacity: 0;
+    animation: tips-fadeinout 12s ease forwards;
+  }
+  @keyframes tips-fadeinout {
+    0%   { opacity: 0; }
+    15%  { opacity: 1; }
+    70%  { opacity: 1; }
+    100% { opacity: 0; }
+  }
   /* Faster text rendering */
   .leaflet-zoom-hide { text-rendering: optimizeSpeed; }
   /* Zoom-level visibility and sizing via CSS class on <g> */
@@ -126,6 +142,7 @@
   <input id="search-input" type="text" placeholder="駅名を検索...">
   <div id="search-results"></div>
 </div>
+<div id="tips">駅をクリックで始点を指定 ─ 各駅への概算所要時間が現れる。青い駅ほどアクセスしやすい。ズームで線路も表示。Ctrl+クリックで始点を追加。</div>
 <div id="loading">計算中...</div>
 <div id="tooltip"></div>
 <div id="context-menu"></div>
