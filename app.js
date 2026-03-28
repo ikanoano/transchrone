@@ -33,14 +33,20 @@ async function main() {
   graphPane.style.zIndex = 450;
   graphPane.style.pointerEvents = "auto";
 
+  const mapSize = map.getSize();
   const svgEl = d3.select(graphPane).append("svg")
+    .attr("width", mapSize.x)
+    .attr("height", mapSize.y)
     .style("position", "absolute")
     .style("top", "0")
     .style("left", "0")
-    .style("width", "100%")
-    .style("height", "100%")
     .style("overflow", "visible")
     .style("pointer-events", "none");
+
+  map.on("resize", () => {
+    const s = map.getSize();
+    svgEl.attr("width", s.x).attr("height", s.y);
+  });
   const svgG = svgEl.append("g").attr("class", "leaflet-zoom-hide");
 
   /* --- Multi-select state --- */
