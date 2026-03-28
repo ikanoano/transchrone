@@ -335,6 +335,7 @@ async function main() {
   let domNodeGroups, domNodeCircles, domNodeLabels, domNodeTimes, domEdgeOutlines, domEdgePaths, domWalkLabels, domHitTestPaths;
   let nodeIndexByGCd = new Map();
   let highlightGroup = null;
+  let hiddenLabels = [];
 
   /* Reference pixel origin when positions were last fully computed */
   let refOriginX = 0, refOriginY = 0, refScale = 1;
@@ -561,7 +562,7 @@ async function main() {
       let grp = edgeGroupMap.get(key);
       if (!grp) {
         grp = { key, color: e.color, edgeType: e.edgeType, segments: [], offsets: [],
-                line_cd: e.line_cd, stationGCds: new Set() };
+                line_cd: e.line_cd, stationGCds: new Set(), neighborMap: new Map() };
         edgeGroupMap.set(key, grp);
       }
       grp.segments.push(srcPx.px, srcPx.py, tgtPx.px, tgtPx.py);
@@ -569,6 +570,12 @@ async function main() {
       if (e.edgeType === "join") {
         grp.stationGCds.add(e.source_g_cd);
         grp.stationGCds.add(e.target_g_cd);
+        let srcNbrs = grp.neighborMap.get(e.source_g_cd);
+        if (!srcNbrs) grp.neighborMap.set(e.source_g_cd, srcNbrs = []);
+        srcNbrs.push(e.target_g_cd);
+        let tgtNbrs = grp.neighborMap.get(e.target_g_cd);
+        if (!tgtNbrs) grp.neighborMap.set(e.target_g_cd, tgtNbrs = []);
+        tgtNbrs.push(e.source_g_cd);
       }
 
       if (e.edgeType === "walk") {
@@ -883,12 +890,44 @@ async function main() {
       hlG.appendChild(clone);
     }
 
-    /* Clone station name labels on top */
+    /* Clone station name labels on top, rotated perpendicular to the track */
+    hiddenLabels = [];
+    const zoom = map.getZoom();
+    const baseRadius = getBaseRadius(zoom);
     for (const g_cd of edgeGroup.stationGCds) {
       const idx = nodeIndexByGCd.get(g_cd);
       if (idx === undefined) continue;
+
+      /* Hide the original label */
+      domNodeLabels[idx].style.display = "none";
+      hiddenLabels.push(domNodeLabels[idx]);
+
       const clone = domNodeLabels[idx].cloneNode(true);
       clone.style.display = "";
+      clone.setAttribute("font-size", "20px");
+      clone.setAttribute("stroke-width", 6);
+
+      const node = renderNodes[idx];
+      const cx = node.px * refScale - refOriginX;
+      const cy = node.py * refScale - refOriginY;
+      const r = baseRadius * Math.pow(node.lineCount, 0.35);
+
+      const neighbors = edgeGroup.neighborMap.get(g_cd) || [];
+      const vectors = neighbors.map(ncd => {
+        const ni = nodeIndexByGCd.get(ncd);
+        if (ni === undefined) return null;
+        const nn = renderNodes[ni];
+        const dx = nn.px - node.px, dy = nn.py - node.py;
+        const len = Math.sqrt(dx * dx + dy * dy);
+        return len > 0 ? { x: dx / len, y: dy / len } : null;
+      }).filter(Boolean);
+
+      const { angle, flip } = labelRotation(vectors);
+      clone.setAttribute("x", flip ? cx - r - 3 : cx + r + 3);
+      clone.setAttribute("y", cy);
+      if (flip) clone.setAttribute("text-anchor", "end");
+      clone.setAttribute("transform", `rotate(${angle},${cx},${cy})`);
+
       hlG.appendChild(clone);
     }
 
@@ -904,6 +943,8 @@ async function main() {
 
   function onEdgeMouseOut() {
     if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
+    for (const el of hiddenLabels) el.style.display = "";
+    hiddenLabels = [];
     tooltip.style.display = "none";
   }
 
