@@ -3,3 +3,4 @@
 ekidata/*.csv
 ekidata/manifest.json
 spec.txt
+*_GML/
