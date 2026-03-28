@@ -141,6 +141,20 @@
 - 白い時針・分針はシンプルな線。時計としての読み取りと、移動「時間」を扱うアプリであることを示す
 - 中心(青=近い)から外縁(赤=遠い)へのグラデーションは、アプリの可視化そのもの
 
+## デプロイ
+
+- ホスティング: Cloudflare Pages (`transchrone.pages.dev`)
+- `deploy.sh` を実行するだけ。ビルドステップは不要
+- 事前に `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` を環境変数に設定すること
+- wrangler は node20 で動作確認済み (`bunx` では動作しない)
+
+### デプロイ内容
+
+- gitで追跡されているファイル (`git ls-files`) をすべてアップロード
+- 追加アローリスト (gitに含まれないビルド成果物):
+  - `ekidata/` — `generate-manifest.sh` で生成した manifest + ekidata.jp からダウンロードしたCSV
+  - `chika/` — `extract-chika.sh` で元GeoJSONから抽出したCSV
+
 ## 出力形式
 
 - HTML + JavaScript (同ディレクトリ)、ES Modules で分割
