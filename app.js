@@ -121,10 +121,9 @@ async function main() {
       lat,
       lon,
     });
-    if (!stationGroupMembers.has(station_g_cd)) {
-      stationGroupMembers.set(station_g_cd, []);
-    }
-    stationGroupMembers.get(station_g_cd).push(station_cd);
+    let members = stationGroupMembers.get(station_g_cd);
+    if (!members) stationGroupMembers.set(station_g_cd, members = []);
+    members.push(station_cd);
   }
 
   /* Pre-parse join rows: resolve station_cd to station objects, skip missing */
@@ -139,10 +138,9 @@ async function main() {
   /* Collect distinct line_cd sets per station_g_cd */
   const groupLineSets = new Map(); // station_g_cd -> Set<line_cd>
   for (const [, st] of stations) {
-    if (!groupLineSets.has(st.station_g_cd)) {
-      groupLineSets.set(st.station_g_cd, new Set());
-    }
-    groupLineSets.get(st.station_g_cd).add(st.line_cd);
+    let lineSet = groupLineSets.get(st.station_g_cd);
+    if (!lineSet) groupLineSets.set(st.station_g_cd, lineSet = new Set());
+    lineSet.add(st.line_cd);
   }
 
   /* Build per-line adjacency at station_g_cd level for parallel line detection */
@@ -150,12 +148,14 @@ async function main() {
   for (const { st1, st2, line_cd } of joins) {
     const g1 = st1.station_g_cd, g2 = st2.station_g_cd;
     if (g1 === g2) continue;
-    if (!lineGroupNeighbors.has(line_cd)) lineGroupNeighbors.set(line_cd, new Map());
-    const lineMap = lineGroupNeighbors.get(line_cd);
-    if (!lineMap.has(g1)) lineMap.set(g1, new Set());
-    if (!lineMap.has(g2)) lineMap.set(g2, new Set());
-    lineMap.get(g1).add(g2);
-    lineMap.get(g2).add(g1);
+    let lineMap = lineGroupNeighbors.get(line_cd);
+    if (!lineMap) lineGroupNeighbors.set(line_cd, lineMap = new Map());
+    let set1 = lineMap.get(g1);
+    if (!set1) lineMap.set(g1, set1 = new Set());
+    let set2 = lineMap.get(g2);
+    if (!set2) lineMap.set(g2, set2 = new Set());
+    set1.add(g2);
+    set2.add(g1);
   }
 
   /* Deduplicated line count: parallel lines (same neighbor signature) count as one */
@@ -173,32 +173,27 @@ async function main() {
     groupLineCount.set(g_cd, signatures.size);
   }
 
-  /* Compute average coordinates per station_g_cd */
-  const groupCoords = new Map(); // station_g_cd -> { lat, lon }
-  const groupAccum = new Map(); // station_g_cd -> { latSum, lonSum, count, station_name, pref_cd }
+  /* Compute average coordinates per station_g_cd and build search index */
+  const groupInfo = new Map(); // station_g_cd -> { lat, lon, station_name, pref_cd }
   for (const [, st] of stations) {
-    const acc = groupAccum.get(st.station_g_cd);
-    if (acc) {
-      acc.latSum += st.lat;
-      acc.lonSum += st.lon;
-      acc.count++;
+    const info = groupInfo.get(st.station_g_cd);
+    if (info) {
+      info.latSum += st.lat;
+      info.lonSum += st.lon;
+      info.count++;
     } else {
-      groupAccum.set(st.station_g_cd, {
+      groupInfo.set(st.station_g_cd, {
         latSum: st.lat, lonSum: st.lon, count: 1,
         station_name: st.station_name, pref_cd: st.pref_cd,
       });
     }
   }
-  for (const [g_cd, acc] of groupAccum) {
-    groupCoords.set(g_cd, { lat: acc.latSum / acc.count, lon: acc.lonSum / acc.count });
-  }
-
-  /* Build unique station list for search (one per station_g_cd) */
-  const stationIndex = []; // { station_g_cd, station_name, pref_name, lat, lon }
-  for (const [g_cd, acc] of groupAccum) {
-    const pref_name = prefNameMap.get(acc.pref_cd) || "";
-    const coords = groupCoords.get(g_cd);
-    stationIndex.push({ station_g_cd: g_cd, station_name: acc.station_name, pref_name, lat: coords.lat, lon: coords.lon });
+  const stationIndex = [];
+  for (const [g_cd, info] of groupInfo) {
+    info.lat = info.latSum / info.count;
+    info.lon = info.lonSum / info.count;
+    const pref_name = prefNameMap.get(info.pref_cd) || "";
+    stationIndex.push({ station_g_cd: g_cd, station_name: info.station_name, pref_name, lat: info.lat, lon: info.lon });
   }
 
   /* Build Cytoscape graph */
@@ -258,20 +253,23 @@ async function main() {
     }
   }
 
-  /* Build set of station_g_cd pairs already connected by rail (join edges) */
+  /* Build set of station_g_cd pairs already connected by rail (from lineGroupNeighbors) */
   const railConnectedGroups = new Set();
-  for (const { st1, st2 } of joins) {
-    const g1 = st1.station_g_cd, g2 = st2.station_g_cd;
-    if (g1 === g2) continue;
-    railConnectedGroups.add(g1 < g2 ? `${g1}_${g2}` : `${g2}_${g1}`);
+  for (const [, groupMap] of lineGroupNeighbors) {
+    for (const [g1, neighbors] of groupMap) {
+      for (const g2 of neighbors) {
+        if (g1 < g2) railConnectedGroups.add(`${g1}_${g2}`);
+      }
+    }
   }
 
   /* Add walk edges between nearby stations with different station_g_cd */
   const grid = new Map(); // "gridRow,gridCol" -> [station_cd, ...]
   for (const [station_cd, st] of stations) {
     const key = `${Math.floor(st.lat / WALK_GRID_SIZE)},${Math.floor(st.lon / WALK_GRID_SIZE)}`;
-    if (!grid.has(key)) grid.set(key, []);
-    grid.get(key).push(station_cd);
+    let cell = grid.get(key);
+    if (!cell) grid.set(key, cell = []);
+    cell.push(station_cd);
   }
 
   const walkEdgeSet = new Set(); // avoid duplicate walk edges between same station_g_cd pairs
@@ -544,9 +542,8 @@ async function main() {
     cy.nodes().forEach((node) => {
       const g_cd = node.data("station_g_cd");
       const dist = dijkstra.distanceTo(node);
-      if (!groupTimes.has(g_cd) || dist < groupTimes.get(g_cd)) {
-        groupTimes.set(g_cd, dist);
-      }
+      const prev = groupTimes.get(g_cd);
+      if (prev === undefined || dist < prev) groupTimes.set(g_cd, dist);
     });
 
     /* Build plain node array (one per station_g_cd, using average coordinates) */
@@ -556,7 +553,7 @@ async function main() {
       const d = node.data();
       if (seenGroups.has(d.station_g_cd)) return;
       seenGroups.add(d.station_g_cd);
-      const coords = groupCoords.get(d.station_g_cd);
+      const coords = groupInfo.get(d.station_g_cd);
       const proj = projectToZoom0(coords.lat, coords.lon);
       renderNodes.push({
         station_g_cd: d.station_g_cd,
@@ -581,8 +578,9 @@ async function main() {
       const g1 = Math.min(src.station_g_cd, tgt.station_g_cd);
       const g2 = Math.max(src.station_g_cd, tgt.station_g_cd);
       const pk = `${g1}_${g2}`;
-      if (!pairLines.has(pk)) pairLines.set(pk, new Set());
-      pairLines.get(pk).add(d.line_cd);
+      let lines = pairLines.get(pk);
+      if (!lines) pairLines.set(pk, lines = new Set());
+      lines.add(d.line_cd);
     });
     const edgeOffsetMap = new Map(); // "g1_g2_line_cd" -> { index, total }
     for (const [pk, lineSet] of pairLines) {
@@ -606,8 +604,8 @@ async function main() {
       const src = cy.getElementById(d.source).data();
       const tgt = cy.getElementById(d.target).data();
       if (!src || !tgt) return;
-      const srcCoords = groupCoords.get(src.station_g_cd);
-      const tgtCoords = groupCoords.get(tgt.station_g_cd);
+      const srcCoords = groupInfo.get(src.station_g_cd);
+      const tgtCoords = groupInfo.get(tgt.station_g_cd);
       const srcPx = projectToZoom0(srcCoords.lat, srcCoords.lon);
       const tgtPx = projectToZoom0(tgtCoords.lat, tgtCoords.lon);
 
@@ -867,10 +865,6 @@ async function main() {
     positionTooltip(event);
   }
 
-  function onStationMouseMove(event) {
-    positionTooltip(event);
-  }
-
   function onStationMouseOut() {
     tooltip.style.display = "none";
   }
@@ -983,10 +977,6 @@ async function main() {
     positionTooltip(event);
   }
 
-  function onEdgeMouseMove(event) {
-    positionTooltip(event);
-  }
-
   function onEdgeMouseOut() {
     if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
     tooltip.style.display = "none";
@@ -1040,7 +1030,7 @@ async function main() {
       .style("pointer-events", "stroke")
       .style("cursor", "pointer")
       .on("mouseover", onEdgeMouseOver)
-      .on("mousemove", onEdgeMouseMove)
+      .on("mousemove", positionTooltip)
       .on("mouseout", onEdgeMouseOut);
 
     /* Sort renderNodes by lineCount ascending so important stations render on top.
@@ -1060,7 +1050,7 @@ async function main() {
       .on("mousedown", onStationMouseDown)
       .on("click", onStationClick)
       .on("mouseover", onStationMouseOver)
-      .on("mousemove", onStationMouseMove)
+      .on("mousemove", positionTooltip)
       .on("mouseout", onStationMouseOut)
       .on("contextmenu", onStationContextMenu);
 
