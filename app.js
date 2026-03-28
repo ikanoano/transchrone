@@ -324,9 +324,16 @@ async function main() {
   /* --- Dijkstra --- */
 
   /* Pre-extract plain arrays for rendering (computed once, reused on every pan/zoom) */
-  let renderNodes = []; // { station_g_cd, station_name, px, py, travelTime, ... }
+  let renderNodes = []; // { station_g_cd, station_name, px, py, travelTime, travelTimes, isSelected, ... }
   let renderEdgeGroups = []; // { key, color, edgeType, segments: Float64Array }
   let renderWalkLabels = []; // { srcPx, srcPy, tgtPx, tgtPy, weight } for walk edge labels
+
+  /* Multi-select state: station_g_cd -> station_name for each selected origin */
+  let selectedStations = new Map();
+
+  /* Minimum summed travel time across all reachable stations (used as color scale zero).
+     In single-select mode this is always 0 (the origin itself). */
+  let minSummedTime = 0;
 
   /* Cached D3 selections (set by rebuildDOM, reused by updateVisibility) */
   let selNodeGroups, selEdgeOutlines, selEdgePaths, selWalkLabels;
@@ -468,9 +475,11 @@ async function main() {
     }
   }
 
-  function runDijkstra(origin_g_cd) {
+  /* Compute shortest travel times from one origin to all station groups.
+     Returns Map<station_g_cd, minutes>. */
+  function computeGroupTimes(origin_g_cd) {
     const originMembers = stationGroupMembers.get(origin_g_cd) || [];
-    if (originMembers.length === 0) return;
+    if (originMembers.length === 0) return new Map();
     const originSet = new Set(originMembers);
 
     /* Build adjacency list, zeroing transfer weight at origin group */
@@ -485,7 +494,7 @@ async function main() {
     const sources = originMembers.map(id => ({ id, dist: 0 }));
     const dist = dijkstra(adj, sources);
 
-    /* Collect shortest times per station_g_cd */
+    /* Aggregate to station_g_cd level (keep minimum) */
     const groupTimes = new Map();
     for (const [station_cd, d] of dist) {
       const st = stations.get(station_cd);
@@ -493,22 +502,12 @@ async function main() {
       const prev = groupTimes.get(st.station_g_cd);
       if (prev === undefined || d < prev) groupTimes.set(st.station_g_cd, d);
     }
+    return groupTimes;
+  }
 
-    /* Build plain node array (one per station_g_cd) */
-    renderNodes = [];
-    for (const [g_cd, info] of groupInfo) {
-      const proj = projectToZoom0(info.lat, info.lon);
-      renderNodes.push({
-        station_g_cd: g_cd,
-        station_name: info.station_name,
-        px: proj.px,
-        py: proj.py,
-        travelTime: groupTimes.get(g_cd),
-        lineCount: groupEffectiveLineCount.get(g_cd) || 1,
-        isOrigin: g_cd === origin_g_cd,
-      });
-    }
-
+  /* Build renderEdgeGroups and renderWalkLabels from the static graph topology.
+     Depends only on baseEdges/groupInfo; must be called once after map init. */
+  function buildRenderEdges() {
     /* Pre-compute parallel edge offsets for join edges */
     const pairLines = new Map();
     for (const e of baseEdges) {
@@ -539,7 +538,7 @@ async function main() {
       const srcPx = projectToZoom0(srcCoords.lat, srcCoords.lon);
       const tgtPx = projectToZoom0(tgtCoords.lat, tgtCoords.lon);
 
-      /* Parallel edge offset */
+      /* Parallel edge offset (screen-pixel fixed; zoom-independent) */
       let offNx = 0, offNy = 0, offPx = 0;
       if (e.edgeType === "join") {
         const g1 = Math.min(e.source_g_cd, e.target_g_cd);
@@ -596,6 +595,25 @@ async function main() {
       else joinGroups.push(grp);
     }
     renderEdgeGroups = [...walkGroups, ...joinGroups];
+  }
+
+  /* Build renderNodes from summed group times and selected station set.
+     allGroupTimes: array of Maps (one per origin) — stored per node for tooltip breakdown. */
+  function buildRenderNodes(summedTimes, selectedSet, allGroupTimes) {
+    renderNodes = [];
+    for (const [g_cd, info] of groupInfo) {
+      const proj = projectToZoom0(info.lat, info.lon);
+      renderNodes.push({
+        station_g_cd: g_cd,
+        station_name: info.station_name,
+        px: proj.px,
+        py: proj.py,
+        travelTime: summedTimes.get(g_cd),
+        travelTimes: allGroupTimes.length > 1 ? allGroupTimes.map(gt => gt.get(g_cd)) : null,
+        lineCount: groupEffectiveLineCount.get(g_cd) || 1,
+        isSelected: selectedSet.has(g_cd),
+      });
+    }
   }
 
   /* --- Rendering --- */
@@ -751,7 +769,20 @@ async function main() {
     console.log("[transchrone] station clicked:", d.station_name, "station_g_cd:", d.station_g_cd);
     event.stopPropagation();
     event.preventDefault();
-    recalculate(d.station_g_cd, d.station_name);
+
+    if (event.ctrlKey || event.metaKey) {
+      /* Ctrl/Cmd+click: toggle this station in the multi-selection (keep at least one) */
+      if (selectedStations.has(d.station_g_cd)) {
+        if (selectedStations.size > 1) selectedStations.delete(d.station_g_cd);
+      } else {
+        selectedStations.set(d.station_g_cd, d.station_name);
+      }
+    } else {
+      /* Normal click: single-select */
+      selectedStations.clear();
+      selectedStations.set(d.station_g_cd, d.station_name);
+    }
+    recalculateMulti();
   }
 
   /* Unique lines passing through a station group */
@@ -788,7 +819,17 @@ async function main() {
       const suffix = isTerminal ? ' <span style="color:#c00">【終点】</span>' : "";
       return `<div class="line-entry"><span class="line-dot" style="background:${color}"></span>${name}${suffix}</div>`;
     });
-    return `<strong>${d.station_name}</strong> (${formatTravelTime(d.travelTime)})<br>${lines.join("")}`;
+
+    /* Multi-select: show per-origin breakdown (e.g. "東京: 15分 + 渋谷: 20分 = 35分") */
+    let timeStr;
+    if (d.travelTimes) {
+      const origins = [...selectedStations.entries()];
+      const parts = origins.map(([, name], i) => `${name}: ${formatTravelTime(d.travelTimes[i])}`);
+      timeStr = `${parts.join(" + ")} = ${formatTravelTime(d.travelTime)}`;
+    } else {
+      timeStr = formatTravelTime(d.travelTime);
+    }
+    return `<strong>${d.station_name}</strong> (${timeStr})<br>${lines.join("")}`;
   }
 
   function onStationMouseOver(event, d) {
@@ -1010,9 +1051,9 @@ async function main() {
       .on("mouseout", onEdgeMouseOut);
 
     /* Sort renderNodes by lineCount ascending so important stations render on top.
-       Origin station is always last (topmost). */
+       Selected stations are always last (topmost). */
     renderNodes.sort((a, b) => {
-      if (a.isOrigin !== b.isOrigin) return a.isOrigin ? 1 : -1;
+      if (a.isSelected !== b.isSelected) return a.isSelected ? 1 : -1;
       return a.lineCount - b.lineCount;
     });
 
@@ -1036,12 +1077,14 @@ async function main() {
       .attr("cx", 0)
       .attr("cy", 0)
       .attr("fill", (d) =>
-        d.isOrigin ? "#e00"
-        : isReachable(d.travelTime) ? timeToColor(d.travelTime)
+        d.isSelected ? "#e00"
+        /* Subtract the global minimum so the closest station maps to 0 (blue),
+           matching the single-origin behavior where the origin itself is 0. */
+        : isReachable(d.travelTime) ? timeToColor(d.travelTime - minSummedTime)
           : "#888"
       )
-      .attr("stroke", (d) => d.isOrigin ? "#fff" : "#fff")
-      .attr("stroke-width", (d) => d.isOrigin ? 2 : 1);
+      .attr("stroke", "#fff")
+      .attr("stroke-width", (d) => d.isSelected ? 2 : 1);
 
     /* Travel time text centered inside the node circle */
     selNodeGroups.append("text")
@@ -1051,8 +1094,8 @@ async function main() {
       .attr("text-anchor", "middle")
       .attr("dominant-baseline", "central")
       .attr("font-weight", "bold")
-      .attr("fill", (d) => d.isOrigin ? "#fff" : "#000")
-      .attr("stroke", (d) => d.isOrigin ? "#e00" : "#fff")
+      .attr("fill", (d) => d.isSelected ? "#fff" : "#000")
+      .attr("stroke", (d) => d.isSelected ? "#e00" : "#fff")
       .attr("stroke-width", 2.5)
       .attr("paint-order", "stroke")
       .text((d) => isReachable(d.travelTime) ? Math.round(d.travelTime) : "");
@@ -1064,7 +1107,7 @@ async function main() {
       .attr("class", "node-label")
       .attr("font-size", "16px")
       .attr("font-weight", "bold")
-      .attr("fill", (d) => d.isOrigin ? "#e00" : "#000")
+      .attr("fill", (d) => d.isSelected ? "#e00" : "#000")
       .attr("stroke", "#fff")
       .attr("stroke-width", 3)
       .attr("paint-order", "stroke")
@@ -1078,11 +1121,12 @@ async function main() {
     domNodeLabels = selLabels.nodes();
     domNodeTimes = domNodeGroups.map((el) => el.querySelector("text.node-time"));
 
-    /* Build label priority order (lineCount descending) for grid-based culling */
+    /* Build label priority order (lineCount descending) for grid-based culling.
+       Selected stations always get highest priority (never culled). */
     labelOrder = new Array(renderNodes.length);
     for (let i = 0; i < labelOrder.length; i++) labelOrder[i] = i;
     labelOrder.sort((a, b) => {
-      const ao = renderNodes[a].isOrigin, bo = renderNodes[b].isOrigin;
+      const ao = renderNodes[a].isSelected, bo = renderNodes[b].isSelected;
       if (ao !== bo) return ao ? -1 : 1;
       return renderNodes[b].lineCount - renderNodes[a].lineCount;
     });
@@ -1116,17 +1160,40 @@ async function main() {
     return 0; // nodes only
   }
 
-  function recalculate(station_g_cd, station_name) {
-    console.log("[transchrone] recalculate called:", station_name, "station_g_cd:", station_g_cd);
+  /* Run Dijkstra for all selected origins, sum times, then rebuild and redraw. */
+  function recalculateMulti() {
+    const origins = [...selectedStations.entries()]; // [[g_cd, name], ...]
+    console.log("[transchrone] recalculateMulti:", origins.map(([g, n]) => `${n}(${g})`).join(", "));
     const loading = document.getElementById("loading");
     loading.classList.add("active");
 
     setTimeout(() => {
-      console.log("[transchrone] running Dijkstra for station_g_cd:", station_g_cd);
-      runDijkstra(station_g_cd);
+      const allGroupTimes = origins.map(([g_cd]) => computeGroupTimes(g_cd));
+      const selectedSet = new Set(selectedStations.keys());
+
+      /* Sum travel times across all origins; mark unreachable if any origin cannot reach */
+      const summedTimes = new Map();
+      for (const [g_cd] of groupInfo) {
+        let sum = 0;
+        let reachable = true;
+        for (const gt of allGroupTimes) {
+          const t = gt.get(g_cd);
+          if (!isReachable(t)) { reachable = false; break; }
+          sum += t;
+        }
+        if (reachable) summedTimes.set(g_cd, sum);
+      }
+
+      /* Minimum summed time = color scale zero (the "best location" in the network) */
+      minSummedTime = summedTimes.size > 0 ? Math.min(...summedTimes.values()) : 0;
+
+      buildRenderNodes(summedTimes, selectedSet, allGroupTimes);
       rebuildDOM();
+
+      const names = origins.map(([, name]) => name);
+      document.getElementById("origin-label").textContent =
+        names.length === 1 ? `始点: ${names[0]}` : `始点: ${names.join(" + ")}`;
       console.log("[transchrone] rebuildDOM done, nodes:", renderNodes.length, "edgeGroups:", renderEdgeGroups.length);
-      document.getElementById("origin-label").textContent = `始点: ${station_name || station_g_cd}`;
       loading.classList.remove("active");
     }, 50);
   }
@@ -1173,7 +1240,10 @@ async function main() {
         searchInput.value = "";
         searchResults.style.display = "none";
         map.setView([s.lat, s.lon], Math.max(map.getZoom(), 12));
-        recalculate(s.station_g_cd, s.station_name);
+        /* Search always resets to single-select */
+        selectedStations.clear();
+        selectedStations.set(s.station_g_cd, s.station_name);
+        recalculateMulti();
       });
       searchResults.appendChild(div);
     }
@@ -1189,10 +1259,14 @@ async function main() {
      won't fire for the initial view — draw Voronoi explicitly here) */
   drawVoronoi();
 
-  /* Initial calculation */
+  /* Build edge groups once (topology is static; reused across all recalculations) */
+  buildRenderEdges();
+
+  /* Initial calculation: Tokyo station as single origin */
   const tokyoStation = stations.get(1130101);
   const tokyoName = tokyoStation ? tokyoStation.station_name : "東京";
-  recalculate(INITIAL_STATION_G_CD, tokyoName);
+  selectedStations.set(INITIAL_STATION_G_CD, tokyoName);
+  recalculateMulti();
 }
 
 main().catch(console.error);
