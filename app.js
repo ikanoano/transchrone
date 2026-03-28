@@ -42,12 +42,28 @@ function lineColorFromCd(line_cd) {
   return `hsl(${hue}, 70%, 45%)`;
 }
 
+/* --- Resolve line color: use line_color_c if available, otherwise generate --- */
+
+function getLineColor(lineColorMap, line_cd) {
+  return lineColorMap.get(line_cd) || lineColorFromCd(line_cd);
+}
+
 /* --- Time-to-color mapping (HSL hue: 240=blue at 0min, 360=red at 90min+) --- */
 
 function timeToColor(minutes) {
   const t = Math.min(minutes, 90) / 90;
   const hue = 240 + t * 120; // 240 -> 360
   return `hsl(${hue}, 90%, 50%)`;
+}
+
+/* --- Format travel time with reachability check --- */
+
+function isReachable(travelTime) {
+  return travelTime !== undefined && isFinite(travelTime);
+}
+
+function formatTravelTime(travelTime) {
+  return isReachable(travelTime) ? `${Math.round(travelTime)}分` : "到達不可";
 }
 
 /* --- Main application --- */
@@ -80,10 +96,7 @@ async function main() {
     const line_cd = Number(row.line_cd);
     const e_status = Number(row.e_status);
     if (e_status === 2) continue;
-    const color = row.line_color_c
-      ? `#${row.line_color_c}`
-      : lineColorFromCd(line_cd);
-    lineColorMap.set(line_cd, color);
+    lineColorMap.set(line_cd, row.line_color_c ? `#${row.line_color_c}` : lineColorFromCd(line_cd));
     lineNameMap.set(line_cd, row.line_name);
   }
 
@@ -114,6 +127,15 @@ async function main() {
     stationGroupMembers.get(station_g_cd).push(station_cd);
   }
 
+  /* Pre-parse join rows: resolve station_cd to station objects, skip missing */
+  const joins = [];
+  for (const row of joinRows) {
+    const st1 = stations.get(Number(row.station_cd1));
+    const st2 = stations.get(Number(row.station_cd2));
+    if (!st1 || !st2) continue;
+    joins.push({ st1, st2, line_cd: Number(row.line_cd) });
+  }
+
   /* Collect distinct line_cd sets per station_g_cd */
   const groupLineSets = new Map(); // station_g_cd -> Set<line_cd>
   for (const [, st] of stations) {
@@ -125,13 +147,7 @@ async function main() {
 
   /* Build per-line adjacency at station_g_cd level for parallel line detection */
   const lineGroupNeighbors = new Map(); // line_cd -> Map<station_g_cd, Set<station_g_cd>>
-  for (const row of joinRows) {
-    const station_cd1 = Number(row.station_cd1);
-    const station_cd2 = Number(row.station_cd2);
-    const line_cd = Number(row.line_cd);
-    const st1 = stations.get(station_cd1);
-    const st2 = stations.get(station_cd2);
-    if (!st1 || !st2) continue;
+  for (const { st1, st2, line_cd } of joins) {
     const g1 = st1.station_g_cd, g2 = st2.station_g_cd;
     if (g1 === g2) continue;
     if (!lineGroupNeighbors.has(line_cd)) lineGroupNeighbors.set(line_cd, new Map());
@@ -205,27 +221,18 @@ async function main() {
   }
 
   /* Add join edges (travel time based on distance) */
-  for (const row of joinRows) {
-    const station_cd1 = Number(row.station_cd1);
-    const station_cd2 = Number(row.station_cd2);
-    const line_cd = Number(row.line_cd);
-    const st1 = stations.get(station_cd1);
-    const st2 = stations.get(station_cd2);
-    if (!st1 || !st2) continue;
-
+  for (const { st1, st2, line_cd } of joins) {
     const dist = haversine(st1.lat, st1.lon, st2.lat, st2.lon);
     const travelTime = (dist * DISTANCE_FACTOR) / SPEED_M_PER_MIN;
-    const color = lineColorMap.get(line_cd) || lineColorFromCd(line_cd);
-
     cyElements.push({
       group: "edges",
       data: {
-        id: `j_${station_cd1}_${station_cd2}`,
-        source: String(station_cd1),
-        target: String(station_cd2),
+        id: `j_${st1.station_cd}_${st2.station_cd}`,
+        source: String(st1.station_cd),
+        target: String(st2.station_cd),
         weight: travelTime,
         line_cd,
-        color,
+        color: getLineColor(lineColorMap, line_cd),
         edgeType: "join",
       },
     });
@@ -253,10 +260,7 @@ async function main() {
 
   /* Build set of station_g_cd pairs already connected by rail (join edges) */
   const railConnectedGroups = new Set();
-  for (const row of joinRows) {
-    const st1 = stations.get(Number(row.station_cd1));
-    const st2 = stations.get(Number(row.station_cd2));
-    if (!st1 || !st2) continue;
+  for (const { st1, st2 } of joins) {
     const g1 = st1.station_g_cd, g2 = st2.station_g_cd;
     if (g1 === g2) continue;
     railConnectedGroups.add(g1 < g2 ? `${g1}_${g2}` : `${g2}_${g1}`);
@@ -453,19 +457,10 @@ async function main() {
   });
 
   /* Each thumb clamps so it cannot cross the other */
-  chikaMinSlider.addEventListener("input", () => {
+  function onChikaSliderInput() {
     if (Number(chikaMinSlider.value) > Number(chikaMaxSlider.value)) {
       chikaMinSlider.value = chikaMaxSlider.value;
     }
-    chikaMin = sliderToPrice(chikaMinSlider.value);
-    chikaMax = sliderToPrice(chikaMaxSlider.value);
-    if (chikaMax <= chikaMin) chikaMax = chikaMin + 1;
-    updateChikaUI();
-    recomputeChikaColors();
-    if (chikaVisible) drawVoronoi();
-  });
-
-  chikaMaxSlider.addEventListener("input", () => {
     if (Number(chikaMaxSlider.value) < Number(chikaMinSlider.value)) {
       chikaMaxSlider.value = chikaMinSlider.value;
     }
@@ -475,7 +470,9 @@ async function main() {
     updateChikaUI();
     recomputeChikaColors();
     if (chikaVisible) drawVoronoi();
-  });
+  }
+  chikaMinSlider.addEventListener("input", onChikaSliderInput);
+  chikaMaxSlider.addEventListener("input", onChikaSliderInput);
 
   function drawVoronoi() {
     if (!chikaVisible) return;
@@ -827,41 +824,51 @@ async function main() {
     recalculate(d.station_g_cd, d.station_name);
   }
 
+  /* Unique lines passing through a station group */
+  function getGroupLines(station_g_cd) {
+    const members = stationGroupMembers.get(station_g_cd) || [];
+    const seen = new Set();
+    const result = [];
+    for (const station_cd of members) {
+      const st = stations.get(station_cd);
+      if (!st || seen.has(st.line_cd)) continue;
+      seen.add(st.line_cd);
+      result.push({
+        line_cd: st.line_cd,
+        color: getLineColor(lineColorMap, st.line_cd),
+        name: lineNameMap.get(st.line_cd) || `路線${st.line_cd}`,
+      });
+    }
+    return result;
+  }
+
   /* Tooltip on hover */
   const tooltip = document.getElementById("tooltip");
 
+  function positionTooltip(event) {
+    tooltip.style.left = `${event.clientX + 12}px`;
+    tooltip.style.top = `${event.clientY + 12}px`;
+  }
+
   function buildTooltipHTML(d) {
-    const members = stationGroupMembers.get(d.station_g_cd) || [];
-    const lines = [];
-    const seenLines = new Set();
-    for (const station_cd of members) {
-      const st = stations.get(station_cd);
-      if (!st || seenLines.has(st.line_cd)) continue;
-      seenLines.add(st.line_cd);
-      const color = lineColorMap.get(st.line_cd) || lineColorFromCd(st.line_cd);
-      const name = lineNameMap.get(st.line_cd) || `路線${st.line_cd}`;
-      const lineMap = lineGroupNeighbors.get(st.line_cd);
+    const lines = getGroupLines(d.station_g_cd).map(({ line_cd, color, name }) => {
+      const lineMap = lineGroupNeighbors.get(line_cd);
       const neighbors = lineMap ? lineMap.get(d.station_g_cd) : null;
       const isTerminal = !neighbors || neighbors.size <= 1;
       const suffix = isTerminal ? ' <span style="color:#c00">【終点】</span>' : "";
-      lines.push(`<div class="line-entry"><span class="line-dot" style="background:${color}"></span>${name}${suffix}</div>`);
-    }
-    const timeStr = d.travelTime !== undefined && isFinite(d.travelTime)
-      ? `${Math.round(d.travelTime)}分`
-      : "到達不可";
-    return `<strong>${d.station_name}</strong> (${timeStr})<br>${lines.join("")}`;
+      return `<div class="line-entry"><span class="line-dot" style="background:${color}"></span>${name}${suffix}</div>`;
+    });
+    return `<strong>${d.station_name}</strong> (${formatTravelTime(d.travelTime)})<br>${lines.join("")}`;
   }
 
   function onStationMouseOver(event, d) {
     tooltip.innerHTML = buildTooltipHTML(d);
     tooltip.style.display = "block";
-    tooltip.style.left = `${event.clientX + 12}px`;
-    tooltip.style.top = `${event.clientY + 12}px`;
+    positionTooltip(event);
   }
 
   function onStationMouseMove(event) {
-    tooltip.style.left = `${event.clientX + 12}px`;
-    tooltip.style.top = `${event.clientY + 12}px`;
+    positionTooltip(event);
   }
 
   function onStationMouseOut() {
@@ -880,18 +887,7 @@ async function main() {
     event.stopPropagation();
     tooltip.style.display = "none";
 
-    const members = stationGroupMembers.get(d.station_g_cd) || [];
-    const seenLines = new Set();
-    const lineNames = [];
-    for (const station_cd of members) {
-      const st = stations.get(station_cd);
-      if (!st || seenLines.has(st.line_cd)) continue;
-      seenLines.add(st.line_cd);
-      lineNames.push(lineNameMap.get(st.line_cd) || `路線${st.line_cd}`);
-    }
-    const timeStr = d.travelTime !== undefined && isFinite(d.travelTime)
-      ? `${Math.round(d.travelTime)}分`
-      : "";
+    const lineNames = getGroupLines(d.station_g_cd).map(l => l.name);
 
     contextMenu.innerHTML = "";
 
@@ -984,13 +980,11 @@ async function main() {
     const lineName = lineNameMap.get(edgeGroup.line_cd) || `路線${edgeGroup.line_cd}`;
     tooltip.innerHTML = `<div class="line-entry"><span class="line-dot" style="background:${edgeGroup.color}"></span><strong>${lineName}</strong></div>`;
     tooltip.style.display = "block";
-    tooltip.style.left = `${event.clientX + 12}px`;
-    tooltip.style.top = `${event.clientY + 12}px`;
+    positionTooltip(event);
   }
 
   function onEdgeMouseMove(event) {
-    tooltip.style.left = `${event.clientX + 12}px`;
-    tooltip.style.top = `${event.clientY + 12}px`;
+    positionTooltip(event);
   }
 
   function onEdgeMouseOut() {
@@ -1077,8 +1071,7 @@ async function main() {
       .attr("cy", 0)
       .attr("fill", (d) =>
         d.isOrigin ? "#e00"
-        : d.travelTime !== undefined && isFinite(d.travelTime)
-          ? timeToColor(d.travelTime)
+        : isReachable(d.travelTime) ? timeToColor(d.travelTime)
           : "#888"
       )
       .attr("stroke", (d) => d.isOrigin ? "#fff" : "#fff")
@@ -1096,11 +1089,7 @@ async function main() {
       .attr("stroke", (d) => d.isOrigin ? "#e00" : "#fff")
       .attr("stroke-width", 2.5)
       .attr("paint-order", "stroke")
-      .text((d) =>
-        d.travelTime !== undefined && isFinite(d.travelTime)
-          ? Math.round(d.travelTime)
-          : ""
-      );
+      .text((d) => isReachable(d.travelTime) ? Math.round(d.travelTime) : "");
 
     /* Station name labels - separate layer on top of all nodes for z-order */
     const selLabels = g.selectAll("text.node-label")
