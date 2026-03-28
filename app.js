@@ -196,58 +196,28 @@ async function main() {
     stationIndex.push({ station_g_cd: g_cd, station_name: info.station_name, pref_name, lat: info.lat, lon: info.lon });
   }
 
-  /* Build Cytoscape graph */
-  const cyElements = [];
+  /* Build edge list for graph (adjacency list built per Dijkstra run) */
+  const baseEdges = [];
 
-  /* Add station nodes */
-  for (const [station_cd, st] of stations) {
-    cyElements.push({
-      group: "nodes",
-      data: {
-        id: String(station_cd),
-        station_cd,
-        station_g_cd: st.station_g_cd,
-        station_name: st.station_name,
-        line_cd: st.line_cd,
-        lat: st.lat,
-        lon: st.lon,
-      },
-    });
-  }
-
-  /* Add join edges (travel time based on distance) */
+  /* Join edges (travel time based on distance) */
   for (const { st1, st2, line_cd } of joins) {
     const dist = haversine(st1.lat, st1.lon, st2.lat, st2.lon);
-    const travelTime = (dist * DISTANCE_FACTOR) / SPEED_M_PER_MIN;
-    cyElements.push({
-      group: "edges",
-      data: {
-        id: `j_${st1.station_cd}_${st2.station_cd}`,
-        source: String(st1.station_cd),
-        target: String(st2.station_cd),
-        weight: travelTime,
-        line_cd,
-        color: getLineColor(lineColorMap, line_cd),
-        edgeType: "join",
-      },
+    const weight = (dist * DISTANCE_FACTOR) / SPEED_M_PER_MIN;
+    baseEdges.push({
+      source: st1.station_cd, target: st2.station_cd, weight, line_cd,
+      color: getLineColor(lineColorMap, line_cd), edgeType: "join",
+      source_g_cd: st1.station_g_cd, target_g_cd: st2.station_g_cd,
     });
   }
 
-  /* Add transfer edges within station groups */
+  /* Transfer edges within station groups */
   for (const [station_g_cd, members] of stationGroupMembers) {
     for (let i = 0; i < members.length; i++) {
       for (let j = i + 1; j < members.length; j++) {
-        cyElements.push({
-          group: "edges",
-          data: {
-            id: `t_${members[i]}_${members[j]}`,
-            source: String(members[i]),
-            target: String(members[j]),
-            weight: TRANSFER_TIME,
-            line_cd: 0,
-            color: "#999",
-            edgeType: "transfer",
-          },
+        baseEdges.push({
+          source: members[i], target: members[j], weight: TRANSFER_TIME,
+          line_cd: 0, color: "#999", edgeType: "transfer",
+          source_g_cd: station_g_cd, target_g_cd: station_g_cd,
         });
       }
     }
@@ -263,54 +233,42 @@ async function main() {
     }
   }
 
-  /* Add walk edges between nearby stations with different station_g_cd */
-  const grid = new Map(); // "gridRow,gridCol" -> [station_cd, ...]
+  /* Walk edges between nearby stations with different station_g_cd */
+  const walkGrid = new Map();
   for (const [station_cd, st] of stations) {
     const key = `${Math.floor(st.lat / WALK_GRID_SIZE)},${Math.floor(st.lon / WALK_GRID_SIZE)}`;
-    let cell = grid.get(key);
-    if (!cell) grid.set(key, cell = []);
+    let cell = walkGrid.get(key);
+    if (!cell) walkGrid.set(key, cell = []);
     cell.push(station_cd);
   }
 
-  const walkEdgeSet = new Set(); // avoid duplicate walk edges between same station_g_cd pairs
-  for (const [key, cellStations] of grid) {
+  const walkEdgeSet = new Set();
+  for (const [key, cellStations] of walkGrid) {
     const [row, col] = key.split(",").map(Number);
-    /* Collect stations from this cell and 8 neighbors */
     const nearby = [];
     for (let dr = -1; dr <= 1; dr++) {
       for (let dc = -1; dc <= 1; dc++) {
-        const neighborKey = `${row + dr},${col + dc}`;
-        const ns = grid.get(neighborKey);
+        const ns = walkGrid.get(`${row + dr},${col + dc}`);
         if (ns) nearby.push(...ns);
       }
     }
-    /* Check pairs: each station in this cell vs all nearby */
     for (const cd1 of cellStations) {
       const st1 = stations.get(cd1);
       for (const cd2 of nearby) {
-        if (cd1 >= cd2) continue; // avoid duplicates and self
+        if (cd1 >= cd2) continue;
         const st2 = stations.get(cd2);
-        if (st1.station_g_cd === st2.station_g_cd) continue; // already connected by transfer edges
+        if (st1.station_g_cd === st2.station_g_cd) continue;
         const pairKey = st1.station_g_cd < st2.station_g_cd
           ? `${st1.station_g_cd}_${st2.station_g_cd}`
           : `${st2.station_g_cd}_${st1.station_g_cd}`;
-        if (walkEdgeSet.has(pairKey)) continue; // one walk edge per station group pair
-        if (railConnectedGroups.has(pairKey)) continue; // already connected by rail
+        if (walkEdgeSet.has(pairKey) || railConnectedGroups.has(pairKey)) continue;
         const dist = haversine(st1.lat, st1.lon, st2.lat, st2.lon);
         if (dist > WALK_DISTANCE_THRESHOLD) continue;
         walkEdgeSet.add(pairKey);
-        const walkTime = dist / WALK_SPEED_M_PER_MIN + TRANSFER_TIME;
-        cyElements.push({
-          group: "edges",
-          data: {
-            id: `w_${cd1}_${cd2}`,
-            source: String(cd1),
-            target: String(cd2),
-            weight: walkTime,
-            line_cd: 0,
-            color: "#666",
-            edgeType: "walk",
-          },
+        baseEdges.push({
+          source: cd1, target: cd2, weight: dist / WALK_SPEED_M_PER_MIN + TRANSFER_TIME,
+          line_cd: 0, color: "#666", edgeType: "walk",
+          source_g_cd: st1.station_g_cd, target_g_cd: st2.station_g_cd,
         });
       }
     }
@@ -329,8 +287,6 @@ async function main() {
     const effective = (count === 1 && walkConnectedGroups.has(g_cd)) ? 2 : count;
     groupEffectiveLineCount.set(g_cd, effective);
   }
-
-  const baseCy = cytoscape({ elements: cyElements, headless: true });
 
   /* --- Leaflet map setup --- */
 
@@ -512,109 +468,82 @@ async function main() {
   }
 
   function runDijkstra(origin_g_cd) {
-    /* Copy graph for computation */
-    const cy = cytoscape({
-      elements: JSON.parse(JSON.stringify(baseCy.json().elements)),
-      headless: true,
-    });
-
-    /* Zero out transfer edges at origin group */
     const originMembers = stationGroupMembers.get(origin_g_cd) || [];
-    const originSet = new Set(originMembers.map(String));
-    cy.edges().forEach((edge) => {
-      if (
-        edge.data("edgeType") === "transfer" &&
-        originSet.has(edge.data("source")) &&
-        originSet.has(edge.data("target"))
-      ) {
-        edge.data("weight", 0);
-      }
-    });
-
     if (originMembers.length === 0) return;
-    const sourceNode = cy.getElementById(String(originMembers[0]));
-    const dijkstra = cy
-      .elements()
-      .dijkstra({ root: sourceNode, weight: (edge) => edge.data("weight") });
+    const originSet = new Set(originMembers);
+
+    /* Build adjacency list, zeroing transfer weight at origin group */
+    const edges = baseEdges.map(e =>
+      (e.edgeType === "transfer" && originSet.has(e.source) && originSet.has(e.target))
+        ? { ...e, weight: 0 }
+        : e
+    );
+    const adj = buildAdjacencyList(edges);
+
+    /* Run Dijkstra from all origin stations (distance 0) */
+    const sources = originMembers.map(id => ({ id, dist: 0 }));
+    const dist = dijkstra(adj, sources);
 
     /* Collect shortest times per station_g_cd */
     const groupTimes = new Map();
-    cy.nodes().forEach((node) => {
-      const g_cd = node.data("station_g_cd");
-      const dist = dijkstra.distanceTo(node);
-      const prev = groupTimes.get(g_cd);
-      if (prev === undefined || dist < prev) groupTimes.set(g_cd, dist);
-    });
+    for (const [station_cd, d] of dist) {
+      const st = stations.get(station_cd);
+      if (!st) continue;
+      const prev = groupTimes.get(st.station_g_cd);
+      if (prev === undefined || d < prev) groupTimes.set(st.station_g_cd, d);
+    }
 
-    /* Build plain node array (one per station_g_cd, using average coordinates) */
-    const seenGroups = new Set();
+    /* Build plain node array (one per station_g_cd) */
     renderNodes = [];
-    cy.nodes().forEach((node) => {
-      const d = node.data();
-      if (seenGroups.has(d.station_g_cd)) return;
-      seenGroups.add(d.station_g_cd);
-      const coords = groupInfo.get(d.station_g_cd);
-      const proj = projectToZoom0(coords.lat, coords.lon);
+    for (const [g_cd, info] of groupInfo) {
+      const proj = projectToZoom0(info.lat, info.lon);
       renderNodes.push({
-        station_g_cd: d.station_g_cd,
-        station_name: d.station_name,
+        station_g_cd: g_cd,
+        station_name: info.station_name,
         px: proj.px,
         py: proj.py,
-        travelTime: groupTimes.get(d.station_g_cd),
-        lineCount: groupEffectiveLineCount.get(d.station_g_cd) || 1,
-        isOrigin: d.station_g_cd === origin_g_cd,
+        travelTime: groupTimes.get(g_cd),
+        lineCount: groupEffectiveLineCount.get(g_cd) || 1,
+        isOrigin: g_cd === origin_g_cd,
       });
-    });
+    }
 
-    /* Pre-compute parallel edge offsets: group join edges by station_g_cd pair,
-       sort by line_cd so each line gets a consistent side across segments. */
-    const pairLines = new Map(); // "g1_g2" -> Set<line_cd>
-    cy.edges().forEach((edge) => {
-      const d = edge.data();
-      if (d.edgeType !== "join") return;
-      const src = cy.getElementById(d.source).data();
-      const tgt = cy.getElementById(d.target).data();
-      if (!src || !tgt) return;
-      const g1 = Math.min(src.station_g_cd, tgt.station_g_cd);
-      const g2 = Math.max(src.station_g_cd, tgt.station_g_cd);
+    /* Pre-compute parallel edge offsets for join edges */
+    const pairLines = new Map();
+    for (const e of baseEdges) {
+      if (e.edgeType !== "join") continue;
+      const g1 = Math.min(e.source_g_cd, e.target_g_cd);
+      const g2 = Math.max(e.source_g_cd, e.target_g_cd);
       const pk = `${g1}_${g2}`;
       let lines = pairLines.get(pk);
       if (!lines) pairLines.set(pk, lines = new Set());
-      lines.add(d.line_cd);
-    });
-    const edgeOffsetMap = new Map(); // "g1_g2_line_cd" -> { index, total }
+      lines.add(e.line_cd);
+    }
+    const edgeOffsetMap = new Map();
     for (const [pk, lineSet] of pairLines) {
       const sorted = [...lineSet].sort((a, b) => a - b);
-      const n = sorted.length;
-      for (let i = 0; i < n; i++) {
-        edgeOffsetMap.set(`${pk}_${sorted[i]}`, { index: i, total: n });
+      for (let i = 0; i < sorted.length; i++) {
+        edgeOffsetMap.set(`${pk}_${sorted[i]}`, { index: i, total: sorted.length });
       }
     }
-    const EDGE_OFFSET_PX = 4.5; // screen pixel spacing between parallel edges
+    const EDGE_OFFSET_PX = 4.5;
 
-    /* Build edge groups directly: one group per line_cd (join) or color (walk).
-       Each group accumulates segment coordinates as a flat array.
-       Parallel edge offsets are stored separately and applied at render time
-       so the spacing stays constant in screen pixels regardless of zoom. */
+    /* Build edge groups: one group per line_cd (join) or color (walk) */
     const edgeGroupMap = new Map();
     const walkLabels = [];
-    cy.edges().forEach((edge) => {
-      const d = edge.data();
-      if (d.edgeType === "transfer") return;
-      const src = cy.getElementById(d.source).data();
-      const tgt = cy.getElementById(d.target).data();
-      if (!src || !tgt) return;
-      const srcCoords = groupInfo.get(src.station_g_cd);
-      const tgtCoords = groupInfo.get(tgt.station_g_cd);
+    for (const e of baseEdges) {
+      if (e.edgeType === "transfer") continue;
+      const srcCoords = groupInfo.get(e.source_g_cd);
+      const tgtCoords = groupInfo.get(e.target_g_cd);
       const srcPx = projectToZoom0(srcCoords.lat, srcCoords.lon);
       const tgtPx = projectToZoom0(tgtCoords.lat, tgtCoords.lon);
 
-      /* Compute per-segment offset for parallel join edges */
+      /* Parallel edge offset */
       let offNx = 0, offNy = 0, offPx = 0;
-      if (d.edgeType === "join") {
-        const g1 = Math.min(src.station_g_cd, tgt.station_g_cd);
-        const g2 = Math.max(src.station_g_cd, tgt.station_g_cd);
-        const info = edgeOffsetMap.get(`${g1}_${g2}_${d.line_cd}`);
+      if (e.edgeType === "join") {
+        const g1 = Math.min(e.source_g_cd, e.target_g_cd);
+        const g2 = Math.max(e.source_g_cd, e.target_g_cd);
+        const info = edgeOffsetMap.get(`${g1}_${g2}_${e.line_cd}`);
         if (info && info.total > 1) {
           const dx = tgtPx.px - srcPx.px;
           const dy = tgtPx.py - srcPx.py;
@@ -628,30 +557,29 @@ async function main() {
         }
       }
 
-      const key = d.edgeType === "walk" ? `walk_${d.color}` : `join_${d.line_cd}`;
+      const key = e.edgeType === "walk" ? `walk_${e.color}` : `join_${e.line_cd}`;
       let grp = edgeGroupMap.get(key);
       if (!grp) {
-        grp = { key, color: d.color, edgeType: d.edgeType, segments: [], offsets: [],
-                line_cd: d.line_cd, stationGCds: new Set() };
+        grp = { key, color: e.color, edgeType: e.edgeType, segments: [], offsets: [],
+                line_cd: e.line_cd, stationGCds: new Set() };
         edgeGroupMap.set(key, grp);
       }
       grp.segments.push(srcPx.px, srcPx.py, tgtPx.px, tgtPx.py);
       grp.offsets.push(offNx, offNy, offPx);
-      if (d.edgeType === "join") {
-        grp.stationGCds.add(src.station_g_cd);
-        grp.stationGCds.add(tgt.station_g_cd);
+      if (e.edgeType === "join") {
+        grp.stationGCds.add(e.source_g_cd);
+        grp.stationGCds.add(e.target_g_cd);
       }
 
-      if (d.edgeType === "walk") {
+      if (e.edgeType === "walk") {
         walkLabels.push({
           srcPx: srcPx.px, srcPy: srcPx.py,
           tgtPx: tgtPx.px, tgtPy: tgtPx.py,
-          weight: d.weight,
+          weight: e.weight,
         });
       }
-    });
+    }
     renderWalkLabels = walkLabels;
-    /* Walk groups first, then join groups */
     const walkGroups = [];
     const joinGroups = [];
     for (const grp of edgeGroupMap.values()) {
@@ -661,9 +589,6 @@ async function main() {
       else joinGroups.push(grp);
     }
     renderEdgeGroups = [...walkGroups, ...joinGroups];
-
-    /* Free the temporary Cytoscape instance */
-    cy.destroy();
   }
 
   /* --- Rendering --- */
