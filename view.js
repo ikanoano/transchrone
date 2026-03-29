@@ -45,7 +45,6 @@ export function initView(map, svgG, data, callbacks) {
 
   /* Viewport culling state */
   let nodeVisible = null;   // Uint8Array, 1=visible
-  let edgeVisible = null;   // Uint8Array, 1=visible
 
   const LABEL_MIN_DIST = 40;
   const EDGE_OFFSET_PX = 4.5;
@@ -191,19 +190,25 @@ export function initView(map, svgG, data, callbacks) {
 
   /* --- Positioning --- */
 
-  /* Viewport culling: hide elements outside the visible area (with margin).
-     Works in zoom-0 pixel coordinates to avoid any coordinate system confusion. */
-  function cullViewport() {
+  /* Viewport bounds in zoom-0 pixel coordinates with configurable margin.
+     margin=0.5 means 50% of viewport width/height added on each side. */
+  function getViewBounds(margin) {
     const pb = map.getPixelBounds();
-    const zoom = map.getZoom();
-    const inv = 1 / Math.pow(2, zoom);
-    /* Expand viewport by 50% on each side */
+    const inv = 1 / Math.pow(2, map.getZoom());
     const vw = (pb.max.x - pb.min.x) * inv;
     const vh = (pb.max.y - pb.min.y) * inv;
-    const L = pb.min.x * inv - vw * 0.5;
-    const R = pb.max.x * inv + vw * 0.5;
-    const T = pb.min.y * inv - vh * 0.5;
-    const B = pb.max.y * inv + vh * 0.5;
+    return {
+      L: pb.min.x * inv - vw * margin,
+      R: pb.max.x * inv + vw * margin,
+      T: pb.min.y * inv - vh * margin,
+      B: pb.max.y * inv + vh * margin,
+    };
+  }
+
+  /* Viewport culling for nodes and walk labels.
+     Edge culling is handled inside setPositions at segment level. */
+  function cullViewport() {
+    const { L, R, T, B } = getViewBounds(0.5);
 
     /* Nodes (d.px / d.py are zoom-0 coords) */
     if (!nodeVisible || nodeVisible.length !== renderNodes.length) {
@@ -217,31 +222,6 @@ export function initView(map, svgG, data, callbacks) {
       if (!vis) domNodeLabels[i].style.display = "none";
     }
 
-    /* Edges: visible if any segment endpoint is within the expanded viewport */
-    if (!edgeVisible || edgeVisible.length !== renderEdgeGroups.length) {
-      edgeVisible = new Uint8Array(renderEdgeGroups.length);
-    }
-    let outlineIdx = 0, hitIdx = 0;
-    for (let i = 0, n = renderEdgeGroups.length; i < n; i++) {
-      const segs = renderEdgeGroups[i].segments;
-      let vis = false;
-      for (let j = 0, m = segs.length; j < m; j += 4) {
-        if ((segs[j] >= L && segs[j] <= R && segs[j + 1] >= T && segs[j + 1] <= B) ||
-            (segs[j + 2] >= L && segs[j + 2] <= R && segs[j + 3] >= T && segs[j + 3] <= B)) {
-          vis = true;
-          break;
-        }
-      }
-      edgeVisible[i] = vis ? 1 : 0;
-      domEdgePaths[i].style.display = vis ? "" : "none";
-      if (renderEdgeGroups[i].edgeType === "join") {
-        domEdgeOutlines[outlineIdx].style.display = vis ? "" : "none";
-        domHitTestPaths[hitIdx].style.display = vis ? "" : "none";
-        outlineIdx++;
-        hitIdx++;
-      }
-    }
-
     /* Walk labels */
     for (let i = 0, n = renderWalkLabels.length; i < n; i++) {
       const w = renderWalkLabels[i];
@@ -249,6 +229,34 @@ export function initView(map, svgG, data, callbacks) {
       const my = (w.srcPy + w.tgtPy) * 0.5;
       domWalkLabels[i].style.display =
         (mx >= L && mx <= R && my >= T && my <= B) ? "" : "none";
+    }
+  }
+
+  /* Build edge path strings, including only segments within the viewport bounds */
+  function updateEdgePaths(scale, ox, oy) {
+    const { L, R, T, B } = getViewBounds(0.5);
+    let outlineIdx = 0, hitTestIdx = 0;
+    for (let i = 0, n = renderEdgeGroups.length; i < n; i++) {
+      const segs = renderEdgeGroups[i].segments;
+      const offs = renderEdgeGroups[i].offsets;
+      let d = "";
+      for (let j = 0, oj = 0, m = segs.length; j < m; j += 4, oj += 3) {
+        const x1 = segs[j], y1 = segs[j + 1], x2 = segs[j + 2], y2 = segs[j + 3];
+        if (!((x1 >= L && x1 <= R && y1 >= T && y1 <= B) ||
+              (x2 >= L && x2 <= R && y2 >= T && y2 <= B))) continue;
+        const onx = offs[oj], ony = offs[oj + 1], opx = offs[oj + 2];
+        d += `M${x1 * scale - ox + onx * opx},${y1 * scale - oy + ony * opx}L${x2 * scale - ox + onx * opx},${y2 * scale - oy + ony * opx}`;
+      }
+      domEdgePaths[i].setAttribute("d", d);
+      domEdgePaths[i].style.display = d ? "" : "none";
+      if (renderEdgeGroups[i].edgeType === "join") {
+        domEdgeOutlines[outlineIdx].setAttribute("d", d);
+        domEdgeOutlines[outlineIdx].style.display = d ? "" : "none";
+        domHitTestPaths[hitTestIdx].setAttribute("d", d);
+        domHitTestPaths[hitTestIdx].style.display = d ? "" : "none";
+        outlineIdx++;
+        hitTestIdx++;
+      }
     }
   }
 
@@ -272,21 +280,7 @@ export function initView(map, svgG, data, callbacks) {
 
     if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
 
-    let outlineIdx = 0, hitTestIdx = 0;
-    for (let i = 0, n = renderEdgeGroups.length; i < n; i++) {
-      const segs = renderEdgeGroups[i].segments;
-      const offs = renderEdgeGroups[i].offsets;
-      let d = "";
-      for (let j = 0, oj = 0, m = segs.length; j < m; j += 4, oj += 3) {
-        const onx = offs[oj], ony = offs[oj + 1], opx = offs[oj + 2];
-        d += `M${segs[j] * scale - ox + onx * opx},${segs[j + 1] * scale - oy + ony * opx}L${segs[j + 2] * scale - ox + onx * opx},${segs[j + 3] * scale - oy + ony * opx}`;
-      }
-      domEdgePaths[i].setAttribute("d", d);
-      if (renderEdgeGroups[i].edgeType === "join") {
-        domEdgeOutlines[outlineIdx++].setAttribute("d", d);
-        domHitTestPaths[hitTestIdx++].setAttribute("d", d);
-      }
-    }
+    updateEdgePaths(scale, ox, oy);
 
     for (let i = 0, n = renderWalkLabels.length; i < n; i++) {
       const w = renderWalkLabels[i];
@@ -349,6 +343,7 @@ export function initView(map, svgG, data, callbacks) {
     const dx = refOriginX - origin.x;
     const dy = refOriginY - origin.y;
     svgG.attr("transform", `translate(${dx},${dy})`);
+    updateEdgePaths(refScale, refOriginX, refOriginY);
     cullViewport();
     cullLabels(refScale, origin.x, origin.y);
   }
