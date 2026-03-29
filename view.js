@@ -43,6 +43,10 @@ export function initView(map, svgG, data, callbacks) {
   let prevDetailLevel = -1;
   let labelOrder = [];
 
+  /* Viewport culling state */
+  let nodeVisible = null;   // Uint8Array, 1=visible
+  let edgeVisible = null;   // Uint8Array, 1=visible
+
   const LABEL_MIN_DIST = 40;
   const EDGE_OFFSET_PX = 4.5;
 
@@ -187,6 +191,67 @@ export function initView(map, svgG, data, callbacks) {
 
   /* --- Positioning --- */
 
+  /* Viewport culling: hide elements outside the visible area (with margin).
+     Works in zoom-0 pixel coordinates to avoid any coordinate system confusion. */
+  function cullViewport() {
+    const pb = map.getPixelBounds();
+    const zoom = map.getZoom();
+    const inv = 1 / Math.pow(2, zoom);
+    /* Expand viewport by 50% on each side */
+    const vw = (pb.max.x - pb.min.x) * inv;
+    const vh = (pb.max.y - pb.min.y) * inv;
+    const L = pb.min.x * inv - vw * 0.5;
+    const R = pb.max.x * inv + vw * 0.5;
+    const T = pb.min.y * inv - vh * 0.5;
+    const B = pb.max.y * inv + vh * 0.5;
+
+    /* Nodes (d.px / d.py are zoom-0 coords) */
+    if (!nodeVisible || nodeVisible.length !== renderNodes.length) {
+      nodeVisible = new Uint8Array(renderNodes.length);
+    }
+    for (let i = 0, n = renderNodes.length; i < n; i++) {
+      const d = renderNodes[i];
+      const vis = d.px >= L && d.px <= R && d.py >= T && d.py <= B;
+      nodeVisible[i] = vis ? 1 : 0;
+      domNodeGroups[i].style.display = vis ? "" : "none";
+      if (!vis) domNodeLabels[i].style.display = "none";
+    }
+
+    /* Edges: visible if any segment endpoint is within the expanded viewport */
+    if (!edgeVisible || edgeVisible.length !== renderEdgeGroups.length) {
+      edgeVisible = new Uint8Array(renderEdgeGroups.length);
+    }
+    let outlineIdx = 0, hitIdx = 0;
+    for (let i = 0, n = renderEdgeGroups.length; i < n; i++) {
+      const segs = renderEdgeGroups[i].segments;
+      let vis = false;
+      for (let j = 0, m = segs.length; j < m; j += 4) {
+        if ((segs[j] >= L && segs[j] <= R && segs[j + 1] >= T && segs[j + 1] <= B) ||
+            (segs[j + 2] >= L && segs[j + 2] <= R && segs[j + 3] >= T && segs[j + 3] <= B)) {
+          vis = true;
+          break;
+        }
+      }
+      edgeVisible[i] = vis ? 1 : 0;
+      domEdgePaths[i].style.display = vis ? "" : "none";
+      if (renderEdgeGroups[i].edgeType === "join") {
+        domEdgeOutlines[outlineIdx].style.display = vis ? "" : "none";
+        domHitTestPaths[hitIdx].style.display = vis ? "" : "none";
+        outlineIdx++;
+        hitIdx++;
+      }
+    }
+
+    /* Walk labels */
+    for (let i = 0, n = renderWalkLabels.length; i < n; i++) {
+      const w = renderWalkLabels[i];
+      const mx = (w.srcPx + w.tgtPx) * 0.5;
+      const my = (w.srcPy + w.tgtPy) * 0.5;
+      domWalkLabels[i].style.display =
+        (mx >= L && mx <= R && my >= T && my <= B) ? "" : "none";
+    }
+  }
+
   function setPositions() {
     const zoom = map.getZoom();
     const scale = Math.pow(2, zoom);
@@ -201,12 +266,9 @@ export function initView(map, svgG, data, callbacks) {
       domNodeGroups[i].setAttribute("transform", `translate(${x},${y})`);
       const r = baseRadius * Math.pow(d.lineCount, 0.35);
       domNodeCircles[i].setAttribute("r", r);
-      const labelX = x + r + 3;
-      domNodeLabels[i].setAttribute("x", labelX);
+      domNodeLabels[i].setAttribute("x", x + r + 3);
       domNodeLabels[i].setAttribute("y", y);
     }
-
-    cullLabels(scale, ox, oy);
 
     if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
 
@@ -236,6 +298,9 @@ export function initView(map, svgG, data, callbacks) {
     refOriginY = oy;
     refScale = scale;
     svgG.attr("transform", null);
+
+    cullViewport();
+    cullLabels(scale, ox, oy);
   }
 
   function cullLabels(scale, ox, oy) {
@@ -245,6 +310,7 @@ export function initView(map, svgG, data, callbacks) {
     const grid = new Map();
     for (let k = 0, n = labelOrder.length; k < n; k++) {
       const i = labelOrder[k];
+      if (!nodeVisible[i]) continue;
       const d = renderNodes[i];
       const x = d.px * scale - ox;
       const y = d.py * scale - oy;
@@ -283,6 +349,7 @@ export function initView(map, svgG, data, callbacks) {
     const dx = refOriginX - origin.x;
     const dy = refOriginY - origin.y;
     svgG.attr("transform", `translate(${dx},${dy})`);
+    cullViewport();
     cullLabels(refScale, origin.x, origin.y);
   }
 
