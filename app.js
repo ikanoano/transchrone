@@ -5,6 +5,7 @@ import { loadData, TRANSFER_TIME } from "./data.js";
 import { buildAdjacencyList, dijkstra } from "./graph.js";
 import { initVoronoi } from "./voronoi.js";
 import { initView } from "./view.js";
+import { initInteraction } from "./interaction.js";
 
 const INITIAL_STATION_G_CD = 1130101; // Tokyo station
 
@@ -57,6 +58,10 @@ async function main() {
 
   const view = initView(map, svgG, data, {
     onRecalculate: () => recalculateMulti(),
+    getSelectedStations: () => selectedStations,
+  });
+
+  const interaction = initInteraction(map, view, {
     getSelectedStations: () => selectedStations,
   });
 
@@ -135,10 +140,12 @@ async function main() {
 
       view.buildRenderNodes(summedTimes, selectedSet, allGroupTimes, allGroupPrev);
       view.rebuildDOM();
+      interaction.bindDOM();
 
       const names = origins.map(([, name]) => name);
       document.getElementById("origin-label").textContent =
         names.length === 1 ? `始点: ${names[0]}` : `始点: ${names.join(" + ")}`;
+      interaction.updateChips();
       console.log("[transchrone] rebuildDOM done");
       loading.classList.remove("active");
     }, 50);
@@ -166,4 +173,9 @@ async function main() {
   recalculateMulti();
 }
 
-main().catch(console.error);
+main().catch(err => {
+  console.error(err);
+  document.getElementById("loading").innerHTML =
+    `<pre style="color:red;font-size:14px;max-width:90vw;overflow:auto">${err.stack || err}</pre>`;
+  document.getElementById("loading").classList.add("active");
+});

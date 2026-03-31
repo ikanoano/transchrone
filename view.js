@@ -1,4 +1,5 @@
-/* view.js - SVG rendering and user interaction (stations, edges, tooltips, search) */
+/* view.js - SVG rendering, action functions, and search UI.
+   Event binding is handled by interaction.js. */
 
 import { labelRotation } from "./utils.js";
 import { isReachable, formatTravelTime, timeToColor, getLineColor } from "./utils.js";
@@ -356,48 +357,201 @@ export function initView(map, svgG, data, callbacks) {
 
   /* --- Interaction: click, hover, tooltip, context menu --- */
 
-  let pointerDownPos = null;
-  const CLICK_THRESHOLD = 5;
   let isMoving = false;
 
   const tooltip = document.getElementById("tooltip");
   const contextMenu = document.getElementById("context-menu");
 
-  function positionTooltip(event) {
-    tooltip.style.left = `${event.clientX + 12}px`;
-    tooltip.style.top = `${event.clientY + 12}px`;
-  }
+  /* --- Action functions (platform-independent) --- */
 
-  function onStationMouseDown(event) {
-    pointerDownPos = { x: event.clientX, y: event.clientY };
-  }
-
-  function onStationClick(event, d) {
-    if (pointerDownPos) {
-      const dx = event.clientX - pointerDownPos.x;
-      const dy = event.clientY - pointerDownPos.y;
-      if (dx * dx + dy * dy > CLICK_THRESHOLD * CLICK_THRESHOLD) {
-        pointerDownPos = null;
-        return;
-      }
+  /* Show station info (tooltip content + path highlight).
+     Returns the HTML string; display positioning is caller's responsibility. */
+  function showStationInfo(station_g_cd) {
+    const idx = nodeIndexByGCd.get(station_g_cd);
+    if (idx === undefined) return null;
+    const d = renderNodes[idx];
+    const html = buildTooltipHTML(d);
+    if (pathHighlightGCd !== d.station_g_cd) {
+      highlightShortestPath(d);
     }
-    pointerDownPos = null;
-    console.log("[transchrone] station clicked:", d.station_name, "station_g_cd:", d.station_g_cd);
-    event.stopPropagation();
-    event.preventDefault();
+    return html;
+  }
+
+  function hideStationInfo() {
+    tooltip.style.display = "none";
+    if (pathHighlightGCd !== null) {
+      if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
+      pathHighlightGCd = null;
+    }
+  }
+
+  /* Select a station as origin.
+     multi=false: single-select (clear others). multi=true: toggle add/remove. */
+  function selectStation(station_g_cd, multi) {
+    const idx = nodeIndexByGCd.get(station_g_cd);
+    if (idx === undefined) return;
+    const d = renderNodes[idx];
+    console.log("[transchrone] station selected:", d.station_name, "station_g_cd:", station_g_cd);
 
     const selectedStations = callbacks.getSelectedStations();
-    if (event.ctrlKey || event.metaKey) {
-      if (selectedStations.has(d.station_g_cd)) {
-        if (selectedStations.size > 1) selectedStations.delete(d.station_g_cd);
+    if (multi) {
+      if (selectedStations.has(station_g_cd)) {
+        if (selectedStations.size > 1) selectedStations.delete(station_g_cd);
       } else {
-        selectedStations.set(d.station_g_cd, d.station_name);
+        selectedStations.set(station_g_cd, d.station_name);
       }
     } else {
       selectedStations.clear();
-      selectedStations.set(d.station_g_cd, d.station_name);
+      selectedStations.set(station_g_cd, d.station_name);
     }
     callbacks.onRecalculate();
+  }
+
+  /* Highlight a transit line (edge group). Returns line name for display. */
+  function highlightLine(edgeGroup) {
+    if (highlightGroup) highlightGroup.remove();
+    const hlG = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    hlG.setAttribute("class", "edge-highlight");
+
+    const edgeIdx = renderEdgeGroups.indexOf(edgeGroup);
+    const pathD = domEdgePaths[edgeIdx].getAttribute("d");
+
+    const outline = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    outline.setAttribute("d", pathD);
+    outline.setAttribute("fill", "none");
+    outline.setAttribute("stroke", "#fff");
+    outline.setAttribute("stroke-width", "7");
+    outline.setAttribute("stroke-opacity", "0.9");
+    hlG.appendChild(outline);
+
+    const edge = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    edge.setAttribute("d", pathD);
+    edge.setAttribute("fill", "none");
+    edge.setAttribute("stroke", edgeGroup.color);
+    edge.setAttribute("stroke-width", "4");
+    edge.setAttribute("stroke-opacity", "1");
+    hlG.appendChild(edge);
+
+    for (const g_cd of edgeGroup.stationGCds) {
+      const idx = nodeIndexByGCd.get(g_cd);
+      if (idx === undefined) continue;
+      const clone = domNodeGroups[idx].cloneNode(true);
+      const timeText = clone.querySelector("text.node-time");
+      if (timeText) timeText.style.display = "";
+      const circle = clone.querySelector("circle.node");
+      if (circle) {
+        const outerCircle = circle.cloneNode(false);
+        outerCircle.setAttribute("stroke", "#fff");
+        outerCircle.setAttribute("stroke-width", "5");
+        clone.insertBefore(outerCircle, circle);
+        circle.setAttribute("stroke", edgeGroup.color);
+        circle.setAttribute("stroke-width", "3");
+      }
+      hlG.appendChild(clone);
+    }
+
+    for (const { el, prev } of hiddenLabels) el.style.display = prev;
+    hiddenLabels = [];
+    const zoom = map.getZoom();
+    const baseRadius = getBaseRadius(zoom);
+    for (const g_cd of edgeGroup.stationGCds) {
+      const idx = nodeIndexByGCd.get(g_cd);
+      if (idx === undefined) continue;
+
+      const labelEl = domNodeLabels[idx];
+      hiddenLabels.push({ el: labelEl, prev: labelEl.style.display });
+      labelEl.style.display = "none";
+
+      const clone = domNodeLabels[idx].cloneNode(true);
+      clone.style.display = "";
+      clone.setAttribute("font-size", "20px");
+      clone.setAttribute("stroke-width", 6);
+
+      const node = renderNodes[idx];
+      const cx = node.px * refScale - refOriginX;
+      const cy = node.py * refScale - refOriginY;
+      const r = baseRadius * Math.pow(node.lineCount, 0.35);
+
+      const neighbors = edgeGroup.neighborMap.get(g_cd) || [];
+      const vectors = neighbors.map(ncd => {
+        const ni = nodeIndexByGCd.get(ncd);
+        if (ni === undefined) return null;
+        const nn = renderNodes[ni];
+        const dx = nn.px - node.px, dy = nn.py - node.py;
+        const len = Math.sqrt(dx * dx + dy * dy);
+        return len > 0 ? { x: dx / len, y: dy / len } : null;
+      }).filter(Boolean);
+
+      const { angle, flip } = labelRotation(vectors);
+      clone.setAttribute("x", flip ? cx - r - 3 : cx + r + 3);
+      clone.setAttribute("y", cy);
+      if (flip) clone.setAttribute("text-anchor", "end");
+      clone.setAttribute("transform", `rotate(${angle},${cx},${cy})`);
+
+      hlG.appendChild(clone);
+    }
+
+    svgG.node().appendChild(hlG);
+    highlightGroup = hlG;
+
+    const lineName = lineNameMap.get(edgeGroup.line_cd) || `路線${edgeGroup.line_cd}`;
+    return { lineName, color: edgeGroup.color };
+  }
+
+  function clearHighlight() {
+    if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
+    for (const { el, prev } of hiddenLabels) el.style.display = prev;
+    hiddenLabels = [];
+    tooltip.style.display = "none";
+  }
+
+  function showContextMenu(station_g_cd, x, y) {
+    const idx = nodeIndexByGCd.get(station_g_cd);
+    if (idx === undefined) return;
+    const d = renderNodes[idx];
+    tooltip.style.display = "none";
+
+    const lineNames = getGroupLines(d.station_g_cd).map(l => l.name);
+    contextMenu.innerHTML = "";
+
+    function addItem(label, action) {
+      const div = document.createElement("div");
+      div.textContent = label;
+      div.addEventListener("click", () => { hideContextMenu(); action(); });
+      contextMenu.appendChild(div);
+    }
+
+    addItem(`「${d.station_name}」をコピー`, () => {
+      navigator.clipboard.writeText(d.station_name);
+    });
+    for (const name of lineNames) {
+      addItem(`「${name}」をコピー`, () => {
+        navigator.clipboard.writeText(name);
+      });
+    }
+
+    contextMenu.style.display = "block";
+    contextMenu.style.left = `${x}px`;
+    contextMenu.style.top = `${y}px`;
+  }
+
+  function hideContextMenu() {
+    contextMenu.style.display = "none";
+  }
+
+  /* Navigate to a station and optionally set it as origin */
+  function focusStation(station_g_cd, setAsOrigin) {
+    const idx = nodeIndexByGCd.get(station_g_cd);
+    if (idx === undefined) return;
+    const d = renderNodes[idx];
+    const info = groupInfo.get(station_g_cd);
+    if (info) map.setView([info.lat, info.lon], Math.max(map.getZoom(), 12));
+    if (setAsOrigin) {
+      const selectedStations = callbacks.getSelectedStations();
+      selectedStations.clear();
+      selectedStations.set(station_g_cd, d.station_name);
+      callbacks.onRecalculate();
+    }
   }
 
   function buildTooltipHTML(d) {
@@ -503,168 +657,8 @@ export function initView(map, svgG, data, callbacks) {
     pathHighlightGCd = d.station_g_cd;
   }
 
-  function onStationMouseOver(event, d) {
-    tooltip.innerHTML = buildTooltipHTML(d);
-    tooltip.style.display = "block";
-    positionTooltip(event);
-    if (pathHighlightGCd !== d.station_g_cd) {
-      highlightShortestPath(d);
-    }
-  }
-
-  function onStationMouseOut(event) {
-    /* Ignore mouseout if moving into the highlight overlay */
-    if (highlightGroup && highlightGroup.contains(event.relatedTarget)) return;
-    tooltip.style.display = "none";
-    if (pathHighlightGCd !== null) {
-      if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
-      pathHighlightGCd = null;
-    }
-  }
-
-  function hideContextMenu() {
-    contextMenu.style.display = "none";
-  }
-
-  function onStationContextMenu(event, d) {
-    event.preventDefault();
-    event.stopPropagation();
-    tooltip.style.display = "none";
-
-    const lineNames = getGroupLines(d.station_g_cd).map(l => l.name);
-
-    contextMenu.innerHTML = "";
-
-    function addItem(label, action) {
-      const div = document.createElement("div");
-      div.textContent = label;
-      div.addEventListener("click", () => { hideContextMenu(); action(); });
-      contextMenu.appendChild(div);
-    }
-
-    addItem(`「${d.station_name}」をコピー`, () => {
-      navigator.clipboard.writeText(d.station_name);
-    });
-
-    for (const name of lineNames) {
-      addItem(`「${name}」をコピー`, () => {
-        navigator.clipboard.writeText(name);
-      });
-    }
-
-    contextMenu.style.display = "block";
-    contextMenu.style.left = `${event.clientX}px`;
-    contextMenu.style.top = `${event.clientY}px`;
-  }
-
-  document.addEventListener("click", hideContextMenu);
-  map.on("movestart", hideContextMenu);
-  map.on("movestart", () => { isMoving = true; clearEdgeHighlight(); });
-
-  /* --- Edge hover highlight --- */
-
-  function onEdgeMouseOver(event, edgeGroup) {
-    if (isMoving) return;
-    if (highlightGroup) highlightGroup.remove();
-    const hlG = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    hlG.setAttribute("class", "edge-highlight");
-
-    const edgeIdx = renderEdgeGroups.indexOf(edgeGroup);
-    const pathD = domEdgePaths[edgeIdx].getAttribute("d");
-
-    const outline = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    outline.setAttribute("d", pathD);
-    outline.setAttribute("fill", "none");
-    outline.setAttribute("stroke", "#fff");
-    outline.setAttribute("stroke-width", "7");
-    outline.setAttribute("stroke-opacity", "0.9");
-    hlG.appendChild(outline);
-
-    const edge = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    edge.setAttribute("d", pathD);
-    edge.setAttribute("fill", "none");
-    edge.setAttribute("stroke", edgeGroup.color);
-    edge.setAttribute("stroke-width", "4");
-    edge.setAttribute("stroke-opacity", "1");
-    hlG.appendChild(edge);
-
-    for (const g_cd of edgeGroup.stationGCds) {
-      const idx = nodeIndexByGCd.get(g_cd);
-      if (idx === undefined) continue;
-      const clone = domNodeGroups[idx].cloneNode(true);
-      const timeText = clone.querySelector("text.node-time");
-      if (timeText) timeText.style.display = "";
-      const circle = clone.querySelector("circle.node");
-      if (circle) {
-        const outerCircle = circle.cloneNode(false);
-        outerCircle.setAttribute("stroke", "#fff");
-        outerCircle.setAttribute("stroke-width", "5");
-        clone.insertBefore(outerCircle, circle);
-        circle.setAttribute("stroke", edgeGroup.color);
-        circle.setAttribute("stroke-width", "3");
-      }
-      hlG.appendChild(clone);
-    }
-
-    hiddenLabels = [];
-    const zoom = map.getZoom();
-    const baseRadius = getBaseRadius(zoom);
-    for (const g_cd of edgeGroup.stationGCds) {
-      const idx = nodeIndexByGCd.get(g_cd);
-      if (idx === undefined) continue;
-
-      const labelEl = domNodeLabels[idx];
-      hiddenLabels.push({ el: labelEl, prev: labelEl.style.display });
-      labelEl.style.display = "none";
-
-      const clone = domNodeLabels[idx].cloneNode(true);
-      clone.style.display = "";
-      clone.setAttribute("font-size", "20px");
-      clone.setAttribute("stroke-width", 6);
-
-      const node = renderNodes[idx];
-      const cx = node.px * refScale - refOriginX;
-      const cy = node.py * refScale - refOriginY;
-      const r = baseRadius * Math.pow(node.lineCount, 0.35);
-
-      const neighbors = edgeGroup.neighborMap.get(g_cd) || [];
-      const vectors = neighbors.map(ncd => {
-        const ni = nodeIndexByGCd.get(ncd);
-        if (ni === undefined) return null;
-        const nn = renderNodes[ni];
-        const dx = nn.px - node.px, dy = nn.py - node.py;
-        const len = Math.sqrt(dx * dx + dy * dy);
-        return len > 0 ? { x: dx / len, y: dy / len } : null;
-      }).filter(Boolean);
-
-      const { angle, flip } = labelRotation(vectors);
-      clone.setAttribute("x", flip ? cx - r - 3 : cx + r + 3);
-      clone.setAttribute("y", cy);
-      if (flip) clone.setAttribute("text-anchor", "end");
-      clone.setAttribute("transform", `rotate(${angle},${cx},${cy})`);
-
-      hlG.appendChild(clone);
-    }
-
-    svgG.node().appendChild(hlG);
-    highlightGroup = hlG;
-
-    const lineName = lineNameMap.get(edgeGroup.line_cd) || `路線${edgeGroup.line_cd}`;
-    tooltip.innerHTML = `<div class="line-entry"><span class="line-dot" style="background:${edgeGroup.color}"></span><strong>${lineName}</strong></div>`;
-    tooltip.style.display = "block";
-    positionTooltip(event);
-  }
-
-  function clearEdgeHighlight() {
-    if (highlightGroup) { highlightGroup.remove(); highlightGroup = null; }
-    for (const { el, prev } of hiddenLabels) el.style.display = prev;
-    hiddenLabels = [];
-    tooltip.style.display = "none";
-  }
-
-  function onEdgeMouseOut() {
-    clearEdgeHighlight();
-  }
+  /* Map movement state (shared with interaction layer) */
+  map.on("movestart", () => { isMoving = true; clearHighlight(); hideContextMenu(); });
 
   /* --- DOM rebuild --- */
 
@@ -709,10 +703,7 @@ export function initView(map, svgG, data, callbacks) {
       .attr("stroke", "transparent")
       .attr("stroke-width", 15)
       .style("pointer-events", "stroke")
-      .style("cursor", "pointer")
-      .on("mouseover", onEdgeMouseOver)
-      .on("mousemove", positionTooltip)
-      .on("mouseout", onEdgeMouseOut);
+      .style("cursor", "pointer");
 
     renderNodes.sort((a, b) => {
       if (a.isSelected !== b.isSelected) return a.isSelected ? 1 : -1;
@@ -724,13 +715,7 @@ export function initView(map, svgG, data, callbacks) {
       .join("g")
       .attr("class", "node-group")
       .style("cursor", "pointer")
-      .style("pointer-events", "auto")
-      .on("mousedown", onStationMouseDown)
-      .on("click", onStationClick)
-      .on("mouseover", onStationMouseOver)
-      .on("mousemove", positionTooltip)
-      .on("mouseout", onStationMouseOut)
-      .on("contextmenu", onStationContextMenu);
+      .style("pointer-events", "auto");
 
     selNodeGroups.append("circle")
       .attr("class", "node")
@@ -805,6 +790,10 @@ export function initView(map, svgG, data, callbacks) {
   const MAX_RESULTS = 20;
   const stationIndex = data.stationIndex;
 
+  /* Default: navigate + set as origin (desktop behavior).
+     Touch interaction overrides this via onSearchSelect setter. */
+  let searchSelectHandler = (station) => focusStation(station.station_g_cd, true);
+
   searchInput.addEventListener("input", () => {
     const q = searchInput.value.trim();
     searchResults.innerHTML = "";
@@ -817,11 +806,7 @@ export function initView(map, svgG, data, callbacks) {
       div.addEventListener("click", () => {
         searchInput.value = "";
         searchResults.style.display = "none";
-        map.setView([s.lat, s.lon], Math.max(map.getZoom(), 12));
-        const selectedStations = callbacks.getSelectedStations();
-        selectedStations.clear();
-        selectedStations.set(s.station_g_cd, s.station_name);
-        callbacks.onRecalculate();
+        searchSelectHandler(s);
       });
       searchResults.appendChild(div);
     }
@@ -849,5 +834,29 @@ export function initView(map, svgG, data, callbacks) {
     isMoving = false;
   });
 
-  return { buildRenderEdges, buildRenderNodes, rebuildDOM };
+  return {
+    buildRenderEdges, buildRenderNodes, rebuildDOM,
+    /* Action API (platform-independent) */
+    showStationInfo, hideStationInfo,
+    selectStation, focusStation,
+    highlightLine, clearHighlight,
+    showContextMenu, hideContextMenu,
+    getGroupLines,
+    buildTooltipHTML: (g_cd) => {
+      const idx = nodeIndexByGCd.get(g_cd);
+      return idx !== undefined ? buildTooltipHTML(renderNodes[idx]) : null;
+    },
+    getRenderNode: (g_cd) => {
+      const idx = nodeIndexByGCd.get(g_cd);
+      return idx !== undefined ? renderNodes[idx] : null;
+    },
+    getEdgeGroupsForStation: (g_cd) => {
+      return renderEdgeGroups.filter(eg => eg.edgeType === "join" && eg.stationGCds.has(g_cd));
+    },
+    /* DOM access for interaction layer */
+    get svgG() { return svgG; },
+    get isMoving() { return isMoving; },
+    get highlightGroup() { return highlightGroup; },
+    set onSearchSelect(fn) { searchSelectHandler = fn; },
+  };
 }
