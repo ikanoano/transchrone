@@ -293,10 +293,17 @@ function initTouchInteraction(map, view, callbacks) {
   map.on("zoomstart", () => { svgEl.style.opacity = "0"; });
   map.on("moveend", () => { svgEl.style.opacity = ""; });
 
+  /* --- Default chika off on touch --- */
+  const chikaToggle = document.getElementById("chika-toggle");
+  if (chikaToggle && chikaToggle.checked) {
+    chikaToggle.checked = false;
+    chikaToggle.dispatchEvent(new Event("change"));
+  }
+
   /* --- Tips for touch --- */
   const tips = document.getElementById("tips");
   if (tips) {
-    tips.textContent = "駅をタップで情報表示 ─ 長押しで始点を指定。青い駅ほどアクセスしやすい。";
+    tips.textContent = "駅をタップ → 路線と所要時間を表示。長押し → 始点を指定。青い駅ほどアクセスしやすい。ズームで路線図も表示。";
   }
 
   /* --- DOM binding --- */
