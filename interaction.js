@@ -284,6 +284,15 @@ function initTouchInteraction(map, view, callbacks) {
     map.once("moveend", () => showPanel(station.station_g_cd));
   };
 
+  /* --- Hide graph during pinch zoom --- */
+
+  const svgEl = view.svgG.node().closest("svg");
+  map.getContainer().addEventListener("touchstart", (e) => {
+    if (e.touches.length >= 2) svgEl.style.opacity = "0";
+  }, { passive: true });
+  map.on("zoomstart", () => { svgEl.style.opacity = "0"; });
+  map.on("moveend", () => { svgEl.style.opacity = ""; });
+
   /* --- Tips for touch --- */
   const tips = document.getElementById("tips");
   if (tips) {
@@ -299,6 +308,13 @@ function initTouchInteraction(map, view, callbacks) {
     nodeGroups.each(function(d) {
       const el = this;
       el.addEventListener("touchstart", (event) => {
+        if (event.touches.length > 1) {
+          /* Multi-touch (pinch zoom): cancel any pending tap/long-press */
+          clearTimeout(longPressTimer);
+          longPressTimer = null;
+          touchStartPos = null;
+          return;
+        }
         const t = event.touches[0];
         touchStartPos = { x: t.clientX, y: t.clientY };
         longPressFired = false;
@@ -317,6 +333,7 @@ function initTouchInteraction(map, view, callbacks) {
         if (dx * dx + dy * dy > CLICK_THRESHOLD * CLICK_THRESHOLD) {
           clearTimeout(longPressTimer);
           longPressTimer = null;
+          touchStartPos = null;  // suppress tap on touchend
         }
       }, { passive: true });
 
