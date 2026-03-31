@@ -8,6 +8,13 @@
 #   ./deploy.sh <branch>   -> preview    (<branch>.transchrone.pages.dev)
 set -e
 
+# Load environment variables from .env if present
+if [ -f .env ]; then
+  set -a
+  source .env
+  set +a
+fi
+
 BRANCH="${1:-}"
 DEPLOY_DIR=$(mktemp -d)
 trap "rm -rf '$DEPLOY_DIR'" EXIT
