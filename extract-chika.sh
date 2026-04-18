@@ -1,6 +1,6 @@
 #!/bin/bash
 # Extract land price data from L01 GeoJSON into compact CSV.
-# Usage: ./extract-chika.sh L01-26_GML/L01-26.geojson > chika/L01-26.csv
+# Usage: ./extract-chika.sh L01-26_GML/L01-26.geojson [chika/L01-26.csv]
 #
 # Output columns: lon,lat,price,use,address
 #   lon/lat  - WGS84 coordinates (from geometry)
@@ -19,7 +19,9 @@ if [ $# -lt 1 ]; then
 fi
 
 INPUT="$1"
-OUTPUT="${2:-/dev/stdout}"
+OUTPUT="${2:-chika/L01-26.csv}"
+
+mkdir -p "$(dirname "$OUTPUT")"
 
 ~/.bun/bin/bun -e "
 const fs = require('fs');
@@ -33,5 +35,6 @@ for (const f of data.features) {
   const addr = f.properties.L01_025.replace(/\"/g, '\"\"');
   lines.push(lon + ',' + lat + ',' + price + ',' + use + ',\"' + addr + '\"');
 }
-fs.writeFileSync('$OUTPUT' === '/dev/stdout' ? '/dev/stdout' : '$OUTPUT', lines.join('\n') + '\n');
+fs.writeFileSync('$OUTPUT', lines.join('\n') + '\n');
 " 2>&1
+echo "Wrote $OUTPUT" >&2

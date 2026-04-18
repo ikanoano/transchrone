@@ -65,8 +65,10 @@ CSV を配置したら `manifest.json` を生成する。
 3. 以下のスクリプトで必要列のみ抽出（要: bun）
 
 ```sh
-./extract-chika.sh L01-26_GML/L01-26.geojson > chika/L01-26.csv
+./extract-chika.sh L01-26_GML/L01-26.geojson
 ```
+
+`chika/L01-26.csv` に書き出される（出力先は第2引数で変更可）。
 
 ### 4. 開発サーバーの起動
 
