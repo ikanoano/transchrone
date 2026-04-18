@@ -2,5 +2,6 @@
 .*
 ekidata/*.csv
 ekidata/manifest.json
+chika/*.csv
 spec.txt
 *_GML/
