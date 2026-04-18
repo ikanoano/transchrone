@@ -21,6 +21,15 @@
 - **モジュール**: ES Modules、バンドラー不使用
 - **ホスティング**: Cloudflare Pages
 
+## 必要なツール
+
+| 用途 | ツール |
+|---|---|
+| 駅データ準備 | `sh` |
+| 地価データ抽出 | `bun`（`~/.bun/bin/bun` にインストールされていること） |
+| 開発サーバー | `python3` 等の任意の静的ファイルサーバー |
+| デプロイ | `git`、`rsync`、`bun`（`~/.bun/bin/bunx` で wrangler を起動） |
+
 ## セットアップ
 
 ### 1. リポジトリのクローン
@@ -107,3 +116,11 @@ CLOUDFLARE_ACCOUNT_ID=your_account_id
 
 - 駅データ: [ekidata.jp](https://ekidata.jp/)
 - 地価公示データ: [国土数値情報（L01）](https://nlftp.mlit.go.jp/ksj/)
+
+## 開発
+
+本プロジェクトは [Claude Code](https://claude.com/claude-code) を用いて開発した。
+
+## ライセンス
+
+[MIT License](LICENSE)
